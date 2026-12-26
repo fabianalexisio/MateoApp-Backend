@@ -12,6 +12,7 @@ use App\Documents\RegularStudentCertificatePdf;
 use App\Enrollment\PreEnrollmentCipher;
 use App\Enrollment\HealthRecordCipher;
 use App\Enrollment\HealthRecordStore;
+use App\Enrollment\GuardianSchoolEligibility;
 use App\Http\Controllers\Controller;
 use App\InstitutionalLogoStorage;
 use App\Models\School;
@@ -260,7 +261,16 @@ class RegularStudentCertificateController extends Controller
                     ->join('gestion_guardian_account_links as a', 'a.guardian_account_link_key', '=', 'l.guardian_account_link_key')
                     ->whereColumn('l.pre_enrollment_key', 'p.pre_enrollment_key')->whereColumn('l.revision_number', 'r.revision_number')
                     ->where('l.status', 'active')->whereNull('l.revoked_at')->where('a.platform_user_uuid', $request->user()->uuid)
-                    ->where('a.status', 'active')->whereNull('a.revoked_at'));
+                    ->where('a.status', 'active')->whereNull('a.revoked_at'))
+                    ->where(function ($q): void {
+                        $q->whereNotExists(function ($w): void {
+                            $w->selectRaw('1')->from('gestion_enrollments as w')->whereColumn('w.student_key', 'p.student_key')
+                                ->whereColumn('w.academic_year_key', 'p.academic_year_key')->where('w.status', 'withdrawn');
+                        })->orWhereExists(function ($a): void {
+                            $a->selectRaw('1')->from('gestion_enrollments as a')->whereColumn('a.student_key', 'p.student_key')
+                                ->whereColumn('a.academic_year_key', 'p.academic_year_key')->whereIn('a.status', ['active', 'enrolled']);
+                        });
+                    });
             }
             $preRows = $pre->limit(501)->get(['p.pre_enrollment_key', 'p.student_key', 'r.revision_number', 'r.payload_ciphertext', 'r.payload_sha256', 'r.encryption_key_version']);
             if ($preRows->count() > 500) {
@@ -320,7 +330,12 @@ class RegularStudentCertificateController extends Controller
                 throw ValidationException::withMessages(['school' => 'No fue posible verificar la identidad y zona horaria del colegio.']);
             }
 
-            return $action($db, $admin, now($installation->timezone)->toDateString());
+            $today = now($installation->timezone)->toDateString();
+            if (! $admin) {
+                abort_unless((new GuardianSchoolEligibility)->allows($db, $request->user()->uuid, $today), 403);
+            }
+
+            return $action($db, $admin, $today);
         } catch (ValidationException|HttpException $exception) {
             throw $exception;
         } catch (Throwable $exception) {

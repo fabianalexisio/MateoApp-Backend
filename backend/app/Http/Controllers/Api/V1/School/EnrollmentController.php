@@ -11,6 +11,7 @@ use App\Enrollment\FamilyPreEnrollment;
 use App\Enrollment\GuardianAccountEditor;
 use App\Enrollment\GuardianAccountProvisioner;
 use App\Enrollment\GuardianAccountUpdate;
+use App\Enrollment\GuardianSchoolEligibility;
 use App\Enrollment\HealthRecordCipher;
 use App\Enrollment\HealthRecordStore;
 use App\Enrollment\PreEnrollmentCipher;
@@ -2893,8 +2894,10 @@ class EnrollmentController extends Controller
             $connection = $resolver->connectionName($school, 'gestion');
             $db = DB::connection($connection);
             if ($guardianOnly) {
-                $identity = $db->table('gestion_installations')->where('installation_id', 1)->value('school_uuid');
-                abort_unless(is_string($identity) && hash_equals($school->uuid, $identity), 403);
+                $installation = $db->table('gestion_installations')->where('installation_id', 1)->first(['school_uuid', 'timezone']);
+                abort_unless($installation && is_string($installation->school_uuid) && hash_equals($school->uuid, $installation->school_uuid)
+                    && in_array($installation->timezone, timezone_identifiers_list(), true), 403);
+                abort_unless((new GuardianSchoolEligibility)->allows($db, $request->user()->uuid, now($installation->timezone)->toDateString()), 403);
             } else {
                 $this->ensureInstallation($db, $school, $request);
             }

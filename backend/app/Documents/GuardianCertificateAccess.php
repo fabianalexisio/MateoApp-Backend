@@ -30,6 +30,21 @@ final class GuardianCertificateAccess
             ->where('p.pre_enrollment_key', $preEnrollment)->whereIn('p.status', ['pending', 'in_review', 'formalized'])
             ->where('account.platform_user_uuid', $actor)->where('account.status', 'active')->whereNull('account.revoked_at')
             ->where('link.status', 'active')->whereNull('link.revoked_at')
+            ->where(function ($q): void {
+                $q->where('p.status', '!=', 'formalized')->orWhereExists(function ($a): void {
+                    $a->selectRaw('1')->from('gestion_enrollments as a')->whereColumn('a.student_key', 'p.student_key')
+                        ->whereColumn('a.academic_year_key', 'p.academic_year_key')->whereIn('a.status', ['active', 'enrolled']);
+                });
+            })
+            ->where(function ($q): void {
+                $q->whereNotExists(function ($w): void {
+                    $w->selectRaw('1')->from('gestion_enrollments as w')->whereColumn('w.student_key', 'p.student_key')
+                        ->whereColumn('w.academic_year_key', 'p.academic_year_key')->where('w.status', 'withdrawn');
+                })->orWhereExists(function ($a): void {
+                    $a->selectRaw('1')->from('gestion_enrollments as a')->whereColumn('a.student_key', 'p.student_key')
+                        ->whereColumn('a.academic_year_key', 'p.academic_year_key')->whereIn('a.status', ['active', 'enrolled']);
+                });
+            })
             ->whereRaw('r.revision_number = (SELECT MAX(r2.revision_number) FROM gestion_pre_enrollment_revisions r2 WHERE r2.pre_enrollment_key = p.pre_enrollment_key)')
             ->exists();
     }

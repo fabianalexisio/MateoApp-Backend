@@ -8,6 +8,7 @@ use App\SchoolAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 class MySchoolController extends Controller
 {
@@ -35,6 +36,30 @@ class MySchoolController extends Controller
         $guardianMemberships = DB::table('school_membership_roles')
             ->whereIn('membership_id', $schools->pluck('membership_id'))
             ->where('role_key', 'guardian')->pluck('membership_id')->all();
+        $otherMemberships = DB::table('school_membership_roles')
+            ->whereIn('membership_id', $schools->pluck('membership_id'))
+            ->whereIn('role_key', ['school_admin', 'school_leadership', 'school_management', 'teacher', 'staff', 'asipro', 'student'])
+            ->pluck('membership_id')->all();
+        $eligibleGuardians = [];
+        foreach ($schools as $school) {
+            if (! in_array($school->membership_id, $guardianMemberships, true)) {
+                continue;
+            }
+            try {
+                if (SchoolAccess::guardianMayEnter($request->user(), School::findOrFail($school->id))) {
+                    $eligibleGuardians[] = $school->membership_id;
+                }
+            } catch (Throwable $error) {
+                if (! in_array($school->membership_id, $otherMemberships, true)) {
+                    throw $error;
+                }
+            }
+        }
+        $guardianMemberships = $eligibleGuardians;
+        $schools = $schools->filter(fn (object $school): bool =>
+            in_array($school->membership_id, $guardianMemberships, true)
+            || in_array($school->membership_id, $otherMemberships, true)
+        )->values();
 
         $modules = DB::table('school_modules as installation')
             ->join('platform_modules as module', 'module.id', '=', 'installation.platform_module_id')
