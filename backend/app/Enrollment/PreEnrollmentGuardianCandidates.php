@@ -52,6 +52,15 @@ final class PreEnrollmentGuardianCandidates
             ->leftJoin('gestion_courses as c', 'c.course_key', '=', 'p.course_key')
             ->where('p.academic_year_key', $year)
             ->where('p.status', '!=', 'not_continuing')
+            ->where(function ($query): void {
+                $query->where('p.status', '!=', 'formalized')
+                    ->orWhereExists(function ($enrollment): void {
+                        $enrollment->selectRaw('1')->from('gestion_enrollments as e')
+                            ->whereColumn('e.student_key', 'p.student_key')
+                            ->whereColumn('e.academic_year_key', 'p.academic_year_key')
+                            ->whereIn('e.status', ['active', 'enrolled']);
+                    });
+            })
             ->whereRaw('r.revision_number = (SELECT MAX(r2.revision_number) FROM gestion_pre_enrollment_revisions r2 WHERE r2.pre_enrollment_key = p.pre_enrollment_key)')
             ->orderBy('p.pre_enrollment_key')->limit(5001)
             ->get(['p.pre_enrollment_key', 'p.status', 'p.course_key', 'c.name as course_name', 'r.revision_number', 'r.payload_ciphertext', 'r.payload_sha256', 'r.encryption_key_version']);
