@@ -24,6 +24,7 @@ final class PreEnrollmentTransfer
                 throw ValidationException::withMessages(['school' => 'La zona horaria no es válida.']);
             }
             $db->table('gestion_academic_years')->where('academic_year_key', $year)->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $courseRows = $db->table('gestion_courses')->where('academic_year_key', $year)->orderBy('course_key')->lockForUpdate()->get();
             $db->table('gestion_pre_enrollments')->where('academic_year_key', $year)->orderBy('pre_enrollment_key')->lockForUpdate()->get();
             $preview = (new PreEnrollmentTransferPreview($this->cipher))->assess($db, $school, $year, $course);

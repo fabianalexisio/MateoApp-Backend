@@ -17,6 +17,8 @@ final class PreEnrollmentGuardianCandidates
     public function review(ConnectionInterface $db, string $school, string $year, string $key, int $revision, string $document, string $actor, ?string $ip): void
     {
         $db->transaction(function () use ($db, $school, $year, $key, $revision, $document, $actor, $ip): void {
+            $db->table('gestion_academic_years')->where('academic_year_key', $year)->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $pre = $db->table('gestion_pre_enrollments')->where('pre_enrollment_key', $key)->where('academic_year_key', $year)->lockForUpdate()->first();
             if (! $pre || $pre->status === 'not_continuing') {
                 throw ValidationException::withMessages(['pre_enrollment_key' => 'La prematrícula no está disponible para revisión.']);
@@ -52,6 +54,12 @@ final class PreEnrollmentGuardianCandidates
             ->leftJoin('gestion_courses as c', 'c.course_key', '=', 'p.course_key')
             ->where('p.academic_year_key', $year)
             ->where('p.status', '!=', 'not_continuing')
+            ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
+                ->whereColumn('closure.source_year_key', 'p.academic_year_key')->where('closure.status', 'closed')))
+            ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->where(function ($pre): void {
+                $pre->whereNotIn('p.status', ['pending', 'in_review'])->orWhere(fn ($alt) => $alt->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
+                    ->whereColumn('closure.destination_year_key', 'p.academic_year_key')->where('closure.status', 'closed')));
+            }))
             ->where(function ($query): void {
                 $query->where('p.status', '!=', 'formalized')
                     ->orWhereExists(function ($enrollment): void {

@@ -21,6 +21,7 @@ final class PreEnrollmentNextYearCreate
                 throw ValidationException::withMessages(['school' => 'La instalación no corresponde al colegio.']);
             }
             $db->table('gestion_academic_years')->whereIn('academic_year_key', [$sourceYear, $destinationYear])->orderBy('academic_year_key')->lockForUpdate()->get();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $destinationYear);
             $sourceCourses = array_values(array_unique(array_column($selections, 'source_course_key')));
             if (count($sourceCourses) !== 1) {
                 throw ValidationException::withMessages(['students' => 'Prepara un curso de origen a la vez.']);

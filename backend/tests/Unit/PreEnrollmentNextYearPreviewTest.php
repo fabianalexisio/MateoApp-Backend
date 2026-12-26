@@ -14,7 +14,7 @@ class PreEnrollmentNextYearPreviewTest extends TestCase
     public function test_plans_from_active_current_enrollments_without_creating_records(): void
     {
         self::assertSame(':memory:', DB::connection()->getDatabaseName());
-        Schema::create('gestion_academic_years', fn (Blueprint $t) => [$t->string('academic_year_key'), $t->integer('year_number'), $t->string('status')]);
+        Schema::create('gestion_academic_years', fn (Blueprint $t) => [$t->string('academic_year_key'), $t->string('establishment_key')->default('school'), $t->integer('year_number'), $t->string('status')]);
         Schema::create('gestion_courses', fn (Blueprint $t) => [$t->string('course_key'), $t->string('academic_year_key'), $t->string('name'), $t->string('status'), $t->string('education_level_code'), $t->string('grade_code')]);
         Schema::create('gestion_people', fn (Blueprint $t) => [$t->string('person_key'), $t->string('given_names'), $t->string('paternal_surname')->nullable(), $t->string('maternal_surname')->nullable()]);
         Schema::create('gestion_students', fn (Blueprint $t) => [$t->string('student_key'), $t->string('person_key'), $t->string('status')]);

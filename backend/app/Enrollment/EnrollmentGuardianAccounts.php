@@ -11,6 +11,10 @@ final class EnrollmentGuardianAccounts
     /** La matrícula y el contacto se comprueban de nuevo antes de cada operación. */
     public function primary(ConnectionInterface $db, string $year, string $key, string $today, bool $lock = false): object
     {
+        if ($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures')
+            && $db->table('gestion_pre_enrollment_annual_closures')->where('source_year_key', $year)->where('status', 'closed')->exists()) {
+            throw ValidationException::withMessages(['academic_year_key' => 'El acceso de apoderados de ese año fue conciliado en el cierre anual.']);
+        }
         $query = $db->table('gestion_enrollments')->where('enrollment_key', $key)
             ->where('academic_year_key', $year)->whereIn('status', ['active', 'enrolled']);
         $enrollment = ($lock ? $query->lockForUpdate() : $query)->first();
@@ -53,6 +57,8 @@ final class EnrollmentGuardianAccounts
             ->join('gestion_people as p', 'p.person_key', '=', 's.person_key')
             ->leftJoin('gestion_enrollment_profiles as profile', 'profile.enrollment_key', '=', 'e.enrollment_key')
             ->where('e.academic_year_key', $year)->whereIn('e.status', ['active', 'enrolled'])
+            ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
+                ->whereColumn('closure.source_year_key', 'e.academic_year_key')->where('closure.status', 'closed')))
             ->orderBy('e.enrollment_key')->limit(5001)
             ->get(['e.enrollment_key', 'e.student_key', 'e.course_key', 'p.given_names', 'p.paternal_surname', 'p.maternal_surname', 'p.document_number', 'profile.declared_sex']);
         if ($enrollments->count() > 5000) {

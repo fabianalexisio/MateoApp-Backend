@@ -69,6 +69,8 @@ final class GuardianAccountProvisioner
             if (! $db->table('gestion_installations')->where('installation_id', 1)->lockForUpdate()->first()) {
                 throw ValidationException::withMessages(['school' => 'La instalación del colegio no está disponible.']);
             }
+            $db->table('gestion_academic_years')->where('academic_year_key', $year)->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $pre = $db->table('gestion_pre_enrollments')->where('pre_enrollment_key', $preKey)->where('academic_year_key', $year)->lockForUpdate()->first();
             $snapshot = $pre && $pre->status !== 'not_continuing' ? $db->table('gestion_pre_enrollment_revisions')->where('pre_enrollment_key', $preKey)->orderByDesc('revision_number')->first() : null;
             if (! $snapshot || (int) $snapshot->revision_number !== $revision) {

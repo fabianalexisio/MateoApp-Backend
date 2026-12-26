@@ -78,6 +78,8 @@ final class PreEnrollmentGuardianLinks
     public function link(ConnectionInterface $db, string $school, string $year, string $preKey, int $revision, string $accountUuid, string $actor, ?string $ip): void
     {
         $db->transaction(function () use ($db, $school, $year, $preKey, $revision, $accountUuid, $actor, $ip): void {
+            $db->table('gestion_academic_years')->where('academic_year_key', $year)->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $pre = $db->table('gestion_pre_enrollments')->where('pre_enrollment_key', $preKey)->where('academic_year_key', $year)->lockForUpdate()->first();
             if (! $pre || $pre->status === 'not_continuing') {
                 throw ValidationException::withMessages(['pre_enrollment' => 'La prematrícula no está disponible.']);
@@ -118,6 +120,8 @@ final class PreEnrollmentGuardianLinks
     public function unlink(ConnectionInterface $db, string $year, string $preKey, string $linkKey, string $actor, ?string $ip): void
     {
         $db->transaction(function () use ($db, $year, $preKey, $linkKey, $actor, $ip): void {
+            $db->table('gestion_academic_years')->where('academic_year_key', $year)->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $pre = $db->table('gestion_pre_enrollments')->where('pre_enrollment_key', $preKey)->where('academic_year_key', $year)->lockForUpdate()->first();
             $link = $pre ? $db->table('gestion_pre_guardian_links')->where('pre_guardian_link_key', $linkKey)->where('pre_enrollment_key', $preKey)->where('status', 'active')->lockForUpdate()->first() : null;
             if (! $link) {

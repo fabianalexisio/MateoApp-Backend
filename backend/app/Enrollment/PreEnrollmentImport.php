@@ -198,6 +198,7 @@ final class PreEnrollmentImport
         return $db->transaction(function () use ($db, $data, $school, $actor, $ip): array {
             $db->table('gestion_installations')->where('installation_id', 1)->lockForUpdate()->first();
             $db->table('gestion_academic_years')->where('academic_year_key', $data['academic_year_key'])->lockForUpdate()->first();
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $data['academic_year_key']);
             $courseKeys = array_values(array_unique(array_filter(array_column($data['rows'], 'course_key'), 'is_string')));
             sort($courseKeys);
             $db->table('gestion_courses')->whereIn('course_key', $courseKeys)->orderBy('course_key')->lockForUpdate()->get();

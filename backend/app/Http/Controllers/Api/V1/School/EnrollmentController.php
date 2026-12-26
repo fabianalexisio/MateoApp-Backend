@@ -25,6 +25,7 @@ use App\Enrollment\PreEnrollmentGuardianTransfer;
 use App\Enrollment\PreEnrollmentImport;
 use App\Enrollment\PreEnrollmentNextYearPreview;
 use App\Enrollment\PreEnrollmentNextYearCreate;
+use App\Enrollment\PreEnrollmentAnnualReconciliation;
 use App\Enrollment\PreEnrollmentSensitiveTransfer;
 use App\Enrollment\PreEnrollmentTransfer;
 use App\Enrollment\PreEnrollmentTransferPreview;
@@ -487,6 +488,36 @@ class EnrollmentController extends Controller
             return (new PreEnrollmentNextYearCreate(new PreEnrollmentCipher(config('pre-enrollment.keys', [])), new HealthRecordCipher(config('enrollment-health.keys', []))))
                 ->create($db, $school->id, $school->uuid, $data['source_year_key'], $data['destination_year_key'], $data['students'], $request->user()->uuid, $this->schoolToday($db), $request->ip(), $allowHealth, $allowDeclarations);
         }, 201);
+    }
+
+    public function preEnrollmentAnnualReconciliation(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school): array {
+            $this->preEnrollmentService($school);
+            $data = $request->validate(['source_year_key' => ['required', 'ulid'], 'destination_year_key' => ['required', 'ulid']]);
+
+            return (new PreEnrollmentAnnualReconciliation)->preview($db, $school->id, $school->uuid, $data['source_year_key'], $data['destination_year_key'], $this->schoolToday($db));
+        });
+    }
+
+    public function closePreEnrollmentYear(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school): array {
+            $this->preEnrollmentService($school);
+            $data = $request->validate(['source_year_key' => ['required', 'ulid'], 'destination_year_key' => ['required', 'ulid'], 'fingerprint' => ['required', 'regex:/\A[0-9a-f]{64}\z/']]);
+
+            return DB::transaction(fn () => (new PreEnrollmentAnnualReconciliation)->close($db, $school->id, $school->uuid, $data['source_year_key'], $data['destination_year_key'], $this->schoolToday($db), $data['fingerprint'], $request->user()->uuid, $request->ip()));
+        });
+    }
+
+    public function reopenPreEnrollmentYear(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school): array {
+            $this->preEnrollmentService($school);
+            $data = $request->validate(['source_year_key' => ['required', 'ulid'], 'destination_year_key' => ['required', 'ulid']]);
+
+            return (new PreEnrollmentAnnualReconciliation)->reopen($db, $school->uuid, $data['source_year_key'], $data['destination_year_key'], $request->user()->uuid, $request->ip());
+        });
     }
 
     public function enrolledGuardianCandidates(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse

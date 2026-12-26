@@ -15,6 +15,7 @@ final class PreEnrollmentCourseChange
             if (! $academicYear || ! in_array($academicYear->status, ['preparation', 'active'], true)) {
                 throw ValidationException::withMessages(['academic_year_key' => 'El año escolar no está disponible.']);
             }
+            PreEnrollmentAnnualReconciliation::assertOpen($db, $year);
             $pre = $db->table('gestion_pre_enrollments')->where('pre_enrollment_key', $key)->where('academic_year_key', $year)->lockForUpdate()->first();
             if (! $pre) {
                 abort(404, 'La prematrícula no está disponible.');

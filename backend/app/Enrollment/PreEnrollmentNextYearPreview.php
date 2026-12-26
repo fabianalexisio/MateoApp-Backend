@@ -13,8 +13,9 @@ final class PreEnrollmentNextYearPreview
         $years = $db->table('gestion_academic_years')->whereIn('academic_year_key', [$sourceYear, $destinationYear])->get()->keyBy('academic_year_key');
         $source = $years->get($sourceYear);
         $destination = $years->get($destinationYear);
-        if (! $source || ! $destination || (int) $destination->year_number !== (int) $source->year_number + 1 || ! in_array($destination->status, ['preparation', 'active'], true)) {
-            throw ValidationException::withMessages(['academic_year' => 'Selecciona el año de origen y el año escolar siguiente, abierto o en preparación.']);
+        if (! $source || ! $destination || $source->establishment_key !== $destination->establishment_key
+            || (int) $destination->year_number !== (int) $source->year_number + 1 || ! in_array($destination->status, ['preparation', 'active'], true)) {
+            throw ValidationException::withMessages(['academic_year' => 'Selecciona años consecutivos del mismo establecimiento y un destino abierto o en preparación.']);
         }
         if ($sourceCourse !== null && ! $db->table('gestion_courses')->where('academic_year_key', $sourceYear)->where('course_key', $sourceCourse)->exists()) {
             throw ValidationException::withMessages(['source_course_key' => 'Selecciona un curso del año de origen.']);
@@ -55,6 +56,10 @@ final class PreEnrollmentNextYearPreview
         // future creation step; student_key alone cannot prove uniqueness.
         $unlinked = $db->table('gestion_pre_enrollments')->where('academic_year_key', $destinationYear)->whereNull('student_key')->count();
 
-        return ['source_year' => (int) $source->year_number, 'destination_year' => (int) $destination->year_number, 'records' => $records, 'unlinked_destination_records' => $unlinked, 'writes_performed' => false];
+        $closed = $db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures')
+            && $db->table('gestion_pre_enrollment_annual_closures')->where('destination_year_key', $destinationYear)->where('status', 'closed')->exists();
+
+        return ['source_year' => (int) $source->year_number, 'destination_year' => (int) $destination->year_number, 'records' => $records,
+            'unlinked_destination_records' => $unlinked, 'destination_closed' => $closed, 'writes_performed' => false];
     }
 }

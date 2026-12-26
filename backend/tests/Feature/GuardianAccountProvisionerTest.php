@@ -40,6 +40,9 @@ class GuardianAccountProvisionerTest extends CatalogTestCase
         $schema->create('gestion_installations', function (Blueprint $t) {
             $t->integer('installation_id')->primary();
         });
+        $schema->create('gestion_academic_years', function (Blueprint $t) {
+            $t->string('academic_year_key')->primary();
+        });
         $schema->create('gestion_pre_enrollments', function (Blueprint $t) {
             $t->string('pre_enrollment_key')->primary();
             $t->string('academic_year_key');
@@ -115,6 +118,7 @@ class GuardianAccountProvisionerTest extends CatalogTestCase
         $this->year = (string) Str::ulid();
         $encrypted = $this->cipher->encrypt(['guardians' => [['given_names' => 'Persona Ejemplo', 'document_number' => '11.111.111-1', 'is_primary_contact' => true]]], $this->school->uuid, $this->pre, 1, 'v1');
         $this->schoolDb->table('gestion_installations')->insert(['installation_id' => 1]);
+        $this->schoolDb->table('gestion_academic_years')->insert(['academic_year_key' => $this->year]);
         $this->schoolDb->table('gestion_pre_enrollments')->insert(['pre_enrollment_key' => $this->pre, 'academic_year_key' => $this->year, 'status' => 'pending']);
         $this->schoolDb->table('gestion_pre_enrollment_revisions')->insert(['pre_enrollment_key' => $this->pre, 'revision_number' => 1, 'payload_ciphertext' => $encrypted['ciphertext'], 'payload_sha256' => $encrypted['sha256'], 'encryption_key_version' => 'v1']);
     }
