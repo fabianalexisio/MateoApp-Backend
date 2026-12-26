@@ -1,0 +1,12 @@
+-- Solo lectura; seleccionar antes el Catálogo identificado.
+SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, COLLATION_NAME
+FROM information_schema.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'
+  AND COLUMN_NAME IN ('email', 'username')
+ORDER BY ORDINAL_POSITION;
+
+SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'
+  AND INDEX_NAME IN ('users_email_unique', 'users_username_unique')
+ORDER BY INDEX_NAME, SEQ_IN_INDEX;

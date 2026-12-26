@@ -1,0 +1,41 @@
+<?php
+
+return [
+    'dependencies' => [
+        'municipal' => 'Municipal',
+        'slep' => 'Servicio Local de Educación Pública',
+        'particular_subvencionado' => 'Particular subvencionado',
+        'particular_pagado' => 'Particular pagado',
+        'administracion_delegada' => 'Administración delegada',
+        'otro' => 'Otra',
+    ],
+    'maintainer_types' => [
+        'municipal' => 'Municipal',
+        'slep' => 'Servicio Local de Educación Pública',
+        'persona_natural' => 'Persona natural',
+        'persona_juridica' => 'Persona jurídica',
+        'fundacion' => 'Fundación',
+        'corporacion' => 'Corporación',
+        'congregacion' => 'Congregación religiosa',
+        'administracion_delegada' => 'Administración delegada',
+        'otro' => 'Otro',
+    ],
+    'regions' => [
+        'CL-AP' => 'Arica y Parinacota',
+        'CL-TA' => 'Tarapacá',
+        'CL-AN' => 'Antofagasta',
+        'CL-AT' => 'Atacama',
+        'CL-CO' => 'Coquimbo',
+        'CL-VS' => 'Valparaíso',
+        'CL-RM' => 'Metropolitana de Santiago',
+        'CL-LI' => "Libertador General Bernardo O'Higgins",
+        'CL-ML' => 'Maule',
+        'CL-NB' => 'Ñuble',
+        'CL-BI' => 'Biobío',
+        'CL-AR' => 'La Araucanía',
+        'CL-LR' => 'Los Ríos',
+        'CL-LL' => 'Los Lagos',
+        'CL-AI' => 'Aysén del General Carlos Ibáñez del Campo',
+        'CL-MA' => 'Magallanes y de la Antártica Chilena',
+    ],
+];
