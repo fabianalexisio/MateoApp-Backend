@@ -224,7 +224,7 @@ El identificador interno de conexión se genera en el servidor; el cliente no lo
 
 La verificación abre temporalmente esa conexión cifrada, comprueba que corresponde a la BD registrada, exige todas las tablas del esquema v1 y una fila de versión técnica `2026.10.22.2` en `gestion_schema_versions` o `lcd_schema_versions`. Solo entonces cambia el estado a `ready`, guarda la fecha y crea un evento `school.database_verified`. Una falla devuelve `422` genérico, no modifica el estado `pending` y no expone detalles de infraestructura.
 
-La verificación no inserta datos escolares, no ejecuta los scripts de reinicio, no migra el colegio piloto y no acredita cumplimiento EDE/LCD. Es una barrera técnica inicial antes de usar una BD escolar. La conexión queda purgada al terminar la operación; cada acceso posterior debe resolverla otra vez desde el Catálogo y desde la configuración privada del servidor.
+Es una barrera técnica inicial antes de usar una BD escolar. La conexión queda purgada al terminar la operación; cada acceso posterior debe resolverla otra vez desde el Catálogo y desde la configuración privada del servidor.
 
 Mientras no exista la interfaz administrativa Kotlin, el backend ofrece
 `catalog:configure-school-database` para registrar y cifrar una conexión desde
@@ -359,15 +359,7 @@ Las pruebas actuales del backend usan SQLite.
 
 ## Importación parcial de matrícula
 
-Las rutas `POST /api/v1/catalog/schools/{school}/enrollment/import/preview` y
-`POST /api/v1/catalog/schools/{school}/enrollment/import` aceptan el campo
-opcional `source_system`: hasta 40 caracteres ASCII, minúsculas, números,
-guion o guion bajo, comenzando por letra o número. Sin él se conserva el origen
-`mateo_laravel` para compatibilidad. La revisión y la escritura detectan
-duplicados por origen, identificador de fuente y año escolar. Cambiar la fuente
-exige volver a revisar el lote. La importación sigue limitada al CSV reducido
-documentado en importación de matrícula: no
-admite aún el CSV completo del sistema anterior ni incorpora apoderados o salud.
+Las rutas `POST /api/v1/catalog/schools/{school}/enrollment/import/preview` y `POST /api/v1/catalog/schools/{school}/enrollment/import` aceptan el campo opcional `source_system`: hasta 40 caracteres ASCII, minúsculas, números, guion o guion bajo, comenzando por letra o número. Sin él se conserva el origen `mateo_laravel` para compatibilidad. La revisión y la escritura detectan duplicados por origen, identificador de fuente y año escolar. Cambiar la fuente exige volver a revisar el lote.
 
 La revisión y confirmación aceptan `default_enrolled_on` opcional (`AAAA-MM-DD`), usado únicamente si una fila carece de `enrolled_on`. La respuesta de revisión informa la fecha y procedencia por fila y los conteos `source_date_count` y `common_date_count`. La escritura requiere la migración Gestión 013 y conserva la procedencia; los registros anteriores quedan con origen desconocido.
 

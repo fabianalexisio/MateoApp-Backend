@@ -24,10 +24,6 @@ El cliente Kotlin solo recibe datos públicos del catálogo y utiliza la API. No
 
 El administrador de plataforma podrá diagnosticar datos escolares mediante sesiones de soporte temporales y auditadas. Por ahora el Catálogo solo **registra** sesiones de consulta; no permite explorar ni modificar datos escolares. El backend sí puede abrir temporalmente una conexión configurada de forma privada para verificar su estructura al provisionar una BD. Su identidad original se conserva en el registro de auditoría.
 
-## Transición desde sistemas existentes
-
-MateoApp no depende de Directibot ni de la instalación original de Mateo. Ambos continúan operando aparte. Cuando se necesite una función existente, se copiará y adaptará dentro de este repositorio. Los colegios nuevos parten vacíos; la eventual migración del colegio piloto será un proyecto posterior con conciliación y respaldo propios.
-
 ## Backend del Catálogo
 
 El backend en [`../backend/`](../backend/) usa Laravel 13. `catalog:verify` confirma el nombre exacto de la BD configurada y consulta su estructura y la restricción `002` sin escribir. Una migración de línea base registra el esquema SQL importado en el historial de Laravel sin recrear sus tablas y exige una segunda comprobación del nombre de la BD. `catalog:bootstrap-admin` crea una sola vez el primer superadministrador con contraseña oculta y auditada. La [API administrativa versionada](catalog-api.md) administra identidades, colegios, membresías, módulos, referencias de BD y auditoría con sesión y autorización.
@@ -38,7 +34,7 @@ Las conexiones escolares no se reciben desde Kotlin. El Catálogo conserva por c
 
 El Catálogo central registra plugins internos en `platform_modules`, las dependencias en `platform_module_dependencies` y la instalación por colegio en `school_modules`. La superadministración es la única capaz de consultar o cambiar este estado. Ninguna solicitud del cliente puede inventar una clave de plugin: Laravel exige una definición registrada, valida su estado y dependencias, y escribe un evento específico junto con la auditoría general.
 
-Todos los módulos del proyecto Mateo original son candidatos a convertirse en plugins, pero se portarán de manera gradual y contra los datos de Gestión o LCD que les correspondan. En la primera etapa no se ejecuta código de terceros, no se permite una desinstalación destructiva y no se habilita un plugin `planned`. Documentos será el primer vertical funcional; hasta que exista no se modifica Gestión ni LCD ni se declara disponibilidad escolar.
+En la primera etapa no se ejecuta código de terceros, no se permite una desinstalación destructiva y no se habilita un plugin `planned`. Documentos será el primer vertical funcional; hasta que exista no se modifica Gestión ni LCD ni se declara disponibilidad escolar.
 
 Los perfiles de avatar también son datos centrales por persona, no por colegio.
 `user_avatar_profiles` almacena la elección entre el preset `mateo` y una
@@ -50,17 +46,7 @@ Gestión y LCD no almacenan ni consultan avatares.
 
 ## Estado de las bases escolares
 
-El dump del colegio piloto fue inventariado como referencia de portabilidad. No
-se usará como plantilla de una instalación nueva: contiene 213 tablas de
-responsabilidades mezcladas, incluidas operaciones de reloj control y tablas de
-respaldo. Se diseñaron esquemas v1 vacíos y ya se importaron en dos BD nuevas
-sin datos; requieren reinicio controlado a su versión vigente, prueba aislada
-de motor y posterior implementación Laravel.
-La decisión adoptada y sus consecuencias están en
-`decisions/0005-base-limpia-gestion-lcd.md`.
-Los límites funcionales iniciales de cada base están documentados en
-`../database/gestion/README.md` y
-`../database/lcd/README.md`.
+No se usará como plantilla de una instalación nueva: contiene 213 tablas de responsabilidades mezcladas, incluidas operaciones de reloj control y tablas de respaldo. Se diseñaron esquemas v1 vacíos y ya se importaron en dos BD nuevas sin datos; requieren reinicio controlado a su versión vigente, prueba aislada de motor y posterior implementación Laravel. La decisión adoptada y sus consecuencias están en `decisions/0005-base-limpia-gestion-lcd.md`. Los límites funcionales iniciales de cada base están documentados en `../database/gestion/README.md` y `../database/lcd/README.md`.
 
 ## Pendiente de diseño o validación
 
