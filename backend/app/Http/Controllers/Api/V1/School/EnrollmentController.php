@@ -23,6 +23,8 @@ use App\Enrollment\PreEnrollmentGuardianLinks;
 use App\Enrollment\PreEnrollmentGuardianResolution;
 use App\Enrollment\PreEnrollmentGuardianTransfer;
 use App\Enrollment\PreEnrollmentImport;
+use App\Enrollment\PreEnrollmentNextYearPreview;
+use App\Enrollment\PreEnrollmentNextYearCreate;
 use App\Enrollment\PreEnrollmentSensitiveTransfer;
 use App\Enrollment\PreEnrollmentTransfer;
 use App\Enrollment\PreEnrollmentTransferPreview;
@@ -446,6 +448,45 @@ class EnrollmentController extends Controller
 
             return (new PreEnrollmentGuardianCandidates(new PreEnrollmentCipher(config('pre-enrollment.keys', []))))->read($db, $school->uuid, $data['academic_year_key']);
         });
+    }
+
+    public function preEnrollmentNextYearPreview(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school): array {
+            $this->preEnrollmentService($school);
+            $data = $request->validate([
+                'source_year_key' => ['required', 'ulid'],
+                'destination_year_key' => ['required', 'ulid'],
+                'source_course_key' => ['nullable', 'ulid'],
+            ]);
+
+            return (new PreEnrollmentNextYearPreview)->assess($db, $data['source_year_key'], $data['destination_year_key'], $data['source_course_key'] ?? null);
+        });
+    }
+
+    public function preEnrollmentNextYearCreate(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        $allowHealth = in_array($school->uuid, config('enrollment-health.enabled_schools', []), true);
+        $allowDeclarations = in_array($school->uuid, config('enrollment-health.declarations_enabled_schools', []), true);
+        if ($allowHealth) $this->authorizeHealth($request, $school);
+        if ($allowDeclarations) $this->authorizeDeclarations($request, $school);
+
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $allowHealth, $allowDeclarations): array {
+            $this->preEnrollmentService($school);
+            $data = $request->validate([
+                'source_year_key' => ['required', 'ulid'], 'destination_year_key' => ['required', 'ulid'],
+                'students' => ['required', 'array', 'min:1', 'max:250'],
+                'students.*' => ['required', 'array:student_key,source_course_key,course_key'],
+                'students.*.student_key' => ['required', 'ulid', 'distinct'], 'students.*.source_course_key' => ['required', 'ulid'],
+                'students.*.course_key' => ['required', 'ulid'],
+            ]);
+            if (! array_is_list($data['students'])) {
+                throw ValidationException::withMessages(['students' => 'La selección debe ser una lista.']);
+            }
+
+            return (new PreEnrollmentNextYearCreate(new PreEnrollmentCipher(config('pre-enrollment.keys', [])), new HealthRecordCipher(config('enrollment-health.keys', []))))
+                ->create($db, $school->id, $school->uuid, $data['source_year_key'], $data['destination_year_key'], $data['students'], $request->user()->uuid, $this->schoolToday($db), $request->ip(), $allowHealth, $allowDeclarations);
+        }, 201);
     }
 
     public function enrolledGuardianCandidates(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse

@@ -35,7 +35,9 @@ final class PreEnrollmentNextYearPreview
         }
         $studentKeys = $rows->pluck('student_key')->all();
         $existing = $db->table('gestion_pre_enrollments')->where('academic_year_key', $destinationYear)->whereIn('student_key', $studentKeys)->pluck('student_key')->all();
-        $enrolled = $db->table('gestion_enrollments')->where('academic_year_key', $destinationYear)->whereIn('student_key', $studentKeys)->whereIn('status', ['active', 'enrolled'])->pluck('student_key')->all();
+        // Una matrícula retirada también requiere revisión o reincorporación,
+        // nunca una ficha nueva que oculte ese historial.
+        $enrolled = $db->table('gestion_enrollments')->where('academic_year_key', $destinationYear)->whereIn('student_key', $studentKeys)->pluck('student_key')->all();
         $duplicateSource = array_count_values($studentKeys);
         $progression = new CourseProgression;
         $records = $rows->map(function ($row) use ($courses, $existing, $enrolled, $duplicateSource, $progression): array {

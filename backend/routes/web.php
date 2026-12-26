@@ -87,6 +87,8 @@ Route::prefix('api/v1/catalog')->name('catalog.')->group(function (): void {
             Route::put('schools/{school}/pre-enrollment/{preEnrollment}/continuation', [EnrollmentController::class, 'setPreEnrollmentContinuation'])->name('school.pre-enrollment.continuation');
             Route::post('schools/{school}/pre-enrollment/fichas.pdf', [EnrollmentController::class, 'preEnrollmentFichaPdf'])->name('school.pre-enrollment.fichas.pdf');
             Route::get('schools/{school}/pre-enrollment/guardian-candidates', [EnrollmentController::class, 'preEnrollmentGuardianCandidates'])->name('school.pre-enrollment.guardian-candidates');
+            Route::get('schools/{school}/pre-enrollment/next-year/preview', [EnrollmentController::class, 'preEnrollmentNextYearPreview'])->name('school.pre-enrollment.next-year.preview');
+            Route::post('schools/{school}/pre-enrollment/next-year', [EnrollmentController::class, 'preEnrollmentNextYearCreate'])->middleware('throttle:10,1')->name('school.pre-enrollment.next-year.create');
             Route::get('schools/{school}/enrollment/guardian-candidates', [EnrollmentController::class, 'enrolledGuardianCandidates'])->name('school.enrollment.guardian-candidates');
             Route::get('schools/{school}/enrollment/{enrollment}/guardian-account', [EnrollmentController::class, 'enrolledGuardianAccount'])->name('school.enrollment.guardian-account.show');
             Route::match(['post', 'put'], 'schools/{school}/enrollment/{enrollment}/guardian-account', [EnrollmentController::class, 'saveEnrolledGuardianAccount'])->middleware('throttle:10,1,guardian-account:')->name('school.enrollment.guardian-account.save');
