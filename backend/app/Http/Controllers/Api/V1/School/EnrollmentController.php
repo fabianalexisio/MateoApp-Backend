@@ -552,6 +552,18 @@ class EnrollmentController extends Controller
         });
     }
 
+    public function changeEnrolledGuardianAccess(Request $request, School $school, SchoolDatabaseResolver $resolver, string $enrollment): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $enrollment): array {
+            abort_unless(Str::isUlid($enrollment), 404);
+            $data = $request->validate(['academic_year_key' => ['required', 'ulid'], 'account_uuid' => ['required', 'uuid'], 'allow' => ['required', 'boolean']]);
+            (new \App\Enrollment\StudentGuardianAccess)->change($db, $school->id, $data['academic_year_key'], $enrollment,
+                $this->schoolToday($db), $data['account_uuid'], $data['allow'], $request->user()->uuid, $request->ip());
+
+            return ['updated' => true];
+        });
+    }
+
     public function saveEnrolledGuardianAccount(Request $request, School $school, SchoolDatabaseResolver $resolver, string $enrollment): JsonResponse
     {
         return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $enrollment): array {

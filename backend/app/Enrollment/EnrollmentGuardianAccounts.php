@@ -76,11 +76,17 @@ final class EnrollmentGuardianAccounts
         $accounts = $db->table('gestion_guardian_account_links')->whereIn('guardian_key', $guardianKeys)
             ->where('status', 'active')->whereNull('revoked_at')
             ->get(['guardian_key', 'guardian_account_link_key', 'platform_user_uuid'])->groupBy('guardian_key');
+        $accessAvailable = $db->getSchemaBuilder()->hasTable('gestion_student_guardian_access');
+        $blocked = $accessAvailable ? $db->table('gestion_student_guardian_access')->where('status', 'blocked')
+            ->whereIn('student_key', $enrollments->pluck('student_key')->all())->get(['student_key', 'platform_user_uuid'])
+            ->mapWithKeys(fn ($row) => [$row->student_key.':'.$row->platform_user_uuid => true])->all() : [];
         $rows = [];
         foreach ($enrollments as $enrollment) {
             $primary = $contacts->get($enrollment->student_key, collect());
             $guardian = $primary->count() === 1 ? $primary->first() : null;
             $links = $guardian ? $accounts->get($guardian->guardian_key, collect()) : collect();
+            $accountUuid = $links->count() === 1 ? $links->first()->platform_user_uuid : null;
+            $isBlocked = $accountUuid && isset($blocked[$enrollment->student_key.':'.$accountUuid]);
             $rows[] = [
                 'enrollment_key' => $enrollment->enrollment_key, 'student_key' => $enrollment->student_key, 'course_key' => $enrollment->course_key,
                 'student_name' => trim(implode(' ', array_filter([$enrollment->given_names, $enrollment->paternal_surname, $enrollment->maternal_surname]))),
@@ -89,8 +95,9 @@ final class EnrollmentGuardianAccounts
                 'declared_sex' => $enrollment->declared_sex,
                 'guardian_name' => $guardian ? trim(implode(' ', array_filter([$guardian->given_names, $guardian->paternal_surname, $guardian->maternal_surname]))) : '',
                 'guardian_document' => $guardian->document_number ?? '',
-                'account_uuid' => $links->count() === 1 ? $links->first()->platform_user_uuid : null,
-                'account_status' => $primary->count() !== 1 || $links->count() > 1 ? 'review' : ($links->count() === 1 ? 'linked' : 'unlinked'),
+                'account_uuid' => $accountUuid,
+                'access_management_available' => $accessAvailable,
+                'account_status' => $primary->count() !== 1 || $links->count() > 1 ? 'review' : ($accountUuid && ! $isBlocked ? 'linked' : 'unlinked'),
             ];
         }
 

@@ -533,6 +533,7 @@ final class FamilyPreEnrollment
             })->join('gestion_guardian_account_links as account', function ($join) use ($actor): void {
                 $join->on('account.guardian_account_link_key', '=', 'link.guardian_account_link_key')->where('account.platform_user_uuid', '=', $actor)->where('account.status', '=', 'active')->whereNull('account.revoked_at');
             })->whereRaw('r.revision_number = (SELECT MAX(r2.revision_number) FROM gestion_pre_enrollment_revisions r2 WHERE r2.pre_enrollment_key = p.pre_enrollment_key)')
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'p.student_key', 'account.platform_user_uuid'))
             ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
                 ->where('closure.status', 'closed')->where(fn ($years) => $years->whereColumn('closure.source_year_key', 'p.academic_year_key')->orWhere(fn ($other) => $other->whereColumn('closure.destination_year_key', 'p.academic_year_key')))))
             ->where(function ($q): void {

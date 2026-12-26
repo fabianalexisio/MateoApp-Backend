@@ -17,6 +17,7 @@ final class GuardianSchoolEligibility
             ->where('account.platform_user_uuid', $actor)->where('account.status', 'active')->whereNull('account.revoked_at')
             ->where('link.effective_from', '<=', $today)->where(fn ($q) => $q->whereNull('link.effective_until')->orWhere('link.effective_until', '>=', $today))
             ->whereIn('e.status', ['active', 'enrolled'])->whereIn('y.status', ['active', 'preparation'])
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'e.student_key', 'account.platform_user_uuid'))
             ->when($closuresAvailable, fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
                 ->whereColumn('closure.source_year_key', 'e.academic_year_key')->where('closure.status', 'closed')))->exists();
         if ($enrolled) {
@@ -29,6 +30,7 @@ final class GuardianSchoolEligibility
             ->join('gestion_academic_years as y', 'y.academic_year_key', '=', 'p.academic_year_key')
             ->where('account.platform_user_uuid', $actor)->where('account.status', 'active')->whereNull('account.revoked_at')
             ->where('link.status', 'active')->whereNull('link.revoked_at')
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'p.student_key', 'account.platform_user_uuid'))
             ->whereIn('p.status', ['pending', 'in_review'])->whereIn('y.status', ['active', 'preparation'])
             ->when($closuresAvailable, fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
                 ->where('closure.status', 'closed')->where(fn ($years) => $years->whereColumn('closure.source_year_key', 'p.academic_year_key')->orWhere(fn ($q) => $q->whereColumn('closure.destination_year_key', 'p.academic_year_key')))))

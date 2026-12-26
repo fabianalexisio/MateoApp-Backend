@@ -94,6 +94,7 @@ Route::prefix('api/v1/catalog')->name('catalog.')->group(function (): void {
             Route::post('schools/{school}/pre-enrollment/annual-reconciliation/reopen', [EnrollmentController::class, 'reopenPreEnrollmentYear'])->middleware('throttle:10,1')->name('school.pre-enrollment.annual-reconciliation.reopen');
             Route::get('schools/{school}/enrollment/guardian-candidates', [EnrollmentController::class, 'enrolledGuardianCandidates'])->name('school.enrollment.guardian-candidates');
             Route::get('schools/{school}/enrollment/{enrollment}/guardian-account', [EnrollmentController::class, 'enrolledGuardianAccount'])->name('school.enrollment.guardian-account.show');
+            Route::put('schools/{school}/enrollment/{enrollment}/guardian-access', [EnrollmentController::class, 'changeEnrolledGuardianAccess'])->middleware('throttle:30,1')->name('school.enrollment.guardian-access');
             Route::match(['post', 'put'], 'schools/{school}/enrollment/{enrollment}/guardian-account', [EnrollmentController::class, 'saveEnrolledGuardianAccount'])->middleware('throttle:10,1,guardian-account:')->name('school.enrollment.guardian-account.save');
             Route::get('schools/{school}/pre-enrollment/{preEnrollment}/record', [EnrollmentController::class, 'preEnrollmentRecord'])->name('school.pre-enrollment.record');
             Route::get('schools/{school}/pre-enrollment/{preEnrollment}/edit', [EnrollmentController::class, 'adminPreEnrollmentEditRead'])->name('school.pre-enrollment.edit');

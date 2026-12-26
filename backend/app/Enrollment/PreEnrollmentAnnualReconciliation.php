@@ -107,6 +107,7 @@ final class PreEnrollmentAnnualReconciliation
             ->join('gestion_guardians as guardian', 'guardian.guardian_key', '=', 'g.guardian_key')
             ->join('gestion_people as p', 'p.person_key', '=', 'guardian.person_key')
             ->where('e.academic_year_key', $sourceYear)->whereIn('e.status', ['active', 'enrolled'])->whereIn('year.status', ['active', 'preparation'])
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'e.student_key', 'a.platform_user_uuid'))
             ->where('g.effective_from', '<=', $today)->where(fn ($q) => $q->whereNull('g.effective_until')->orWhere('g.effective_until', '>=', $today))
             ->where('a.status', 'active')->whereNull('a.revoked_at')->orderBy('a.platform_user_uuid')->orderBy('g.guardian_key')->orderBy('g.student_guardian_key')->limit(5001)
             ->get(['a.platform_user_uuid', 'p.given_names', 'p.paternal_surname', 'p.maternal_surname']);
@@ -125,6 +126,7 @@ final class PreEnrollmentAnnualReconciliation
             ->whereIn('a.platform_user_uuid', $uuids)->where('a.status', 'active')->whereNull('a.revoked_at')
             ->where('g.effective_from', '<=', $today)->where(fn ($q) => $q->whereNull('g.effective_until')->orWhere('g.effective_until', '>=', $today))
             ->where('e.academic_year_key', '!=', $sourceYear)->whereIn('e.status', ['active', 'enrolled'])->whereIn('y.status', ['active', 'preparation'])
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'e.student_key', 'a.platform_user_uuid'))
             ->when($closuresAvailable, fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
                 ->whereColumn('closure.source_year_key', 'e.academic_year_key')->where('closure.status', 'closed')))
             ->distinct()->pluck('a.platform_user_uuid')->all();
@@ -133,6 +135,7 @@ final class PreEnrollmentAnnualReconciliation
             ->join('gestion_academic_years as y', 'y.academic_year_key', '=', 'p.academic_year_key')
             ->whereIn('a.platform_user_uuid', $uuids)->where('a.status', 'active')->whereNull('a.revoked_at')->where('l.status', 'active')->whereNull('l.revoked_at')
             ->whereNotIn('p.academic_year_key', [$sourceYear, $destinationYear])->whereIn('p.status', ['pending', 'in_review'])->whereIn('y.status', ['active', 'preparation'])
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'p.student_key', 'a.platform_user_uuid'))
             ->whereRaw('l.revision_number = (SELECT MAX(r.revision_number) FROM gestion_pre_enrollment_revisions r WHERE r.pre_enrollment_key = p.pre_enrollment_key)')
             ->where(function ($q): void {
                 $q->whereNotExists(fn ($w) => $w->selectRaw('1')->from('gestion_enrollments as w')->whereColumn('w.student_key', 'p.student_key')->whereColumn('w.academic_year_key', 'p.academic_year_key')->where('w.status', 'withdrawn'))
@@ -267,7 +270,11 @@ final class PreEnrollmentAnnualReconciliation
         $linkCounts = $links->groupBy('pre_enrollment_key');
         foreach ($links as $link) {
             $currentRevision = $db->table('gestion_pre_enrollment_revisions')->where('pre_enrollment_key', $link->pre_enrollment_key)->max('revision_number');
+            $blocked = $db->getSchemaBuilder()->hasTable('gestion_student_guardian_access')
+                && $db->table('gestion_student_guardian_access')->where('student_key', $link->student_key)
+                    ->where('platform_user_uuid', $link->platform_user_uuid)->where('status', 'blocked')->exists();
             $matches = $link->student_key && $link->guardian_key && $link->account_status === 'active' && $link->revoked_at === null
+                && ! $blocked
                 && $linkCounts->get($link->pre_enrollment_key)->count() === 1
                 && (int) $currentRevision === (int) $link->revision_number
                 && $db->table('gestion_guardian_account_links')->where('guardian_key', $link->guardian_key)->where('status', 'active')->whereNull('revoked_at')->count() === 1

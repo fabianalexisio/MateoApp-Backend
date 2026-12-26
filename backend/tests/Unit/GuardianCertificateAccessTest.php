@@ -47,6 +47,11 @@ class GuardianCertificateAccessTest extends TestCase
             $t->string('destination_year_key');
             $t->string('status');
         });
+        Schema::create('gestion_student_guardian_access', function (Blueprint $t): void {
+            $t->string('student_key');
+            $t->string('platform_user_uuid');
+            $t->string('status');
+        });
         Schema::create('gestion_pre_enrollment_revisions', function (Blueprint $t): void {
             $t->string('pre_enrollment_key');
             $t->integer('revision_number');
@@ -74,6 +79,10 @@ class GuardianCertificateAccessTest extends TestCase
             ['student_key' => 'second', 'academic_year_key' => 'year', 'status' => 'active'],
         ]);
         $access = new GuardianCertificateAccess;
+        DB::table('gestion_student_guardian_access')->insert(['student_key' => 'first', 'platform_user_uuid' => 'parent', 'status' => 'blocked']);
+        self::assertFalse($access->student(DB::connection(), 'parent', 'first', '2026-12-10'));
+        self::assertTrue($access->student(DB::connection(), 'parent', 'second', '2026-12-10'));
+        DB::table('gestion_student_guardian_access')->update(['status' => 'allowed']);
         self::assertTrue($access->student(DB::connection(), 'parent', 'first', '2026-12-10'));
         self::assertTrue($access->student(DB::connection(), 'parent', 'second', '2026-12-10'));
         self::assertFalse($access->student(DB::connection(), 'parent', 'old', '2026-12-10'));

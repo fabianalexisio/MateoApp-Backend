@@ -226,7 +226,7 @@ class RegularStudentCertificateController extends Controller
                 $students->whereExists(fn ($q) => $q->selectRaw('1')->from('gestion_student_guardians as g')
                     ->join('gestion_guardian_account_links as a', 'a.guardian_key', '=', 'g.guardian_key')
                     ->whereColumn('g.student_key', 's.student_key')->where('a.platform_user_uuid', $request->user()->uuid)
-                    ->where('a.status', 'active')->whereNull('a.revoked_at')->where('g.effective_from', '<=', $today)
+                    ->where('a.status', 'active')->whereNull('a.revoked_at')->where(fn ($access) => \App\Enrollment\StudentGuardianAccess::excludeBlocked($access, $db, 'g.student_key', 'a.platform_user_uuid'))->where('g.effective_from', '<=', $today)
                     ->where(fn ($q) => $q->whereNull('g.effective_until')->orWhere('g.effective_until', '>=', $today)))
                     ->whereIn('y.status', ['active', 'preparation'])
                     ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
@@ -264,7 +264,7 @@ class RegularStudentCertificateController extends Controller
                     ->join('gestion_guardian_account_links as a', 'a.guardian_account_link_key', '=', 'l.guardian_account_link_key')
                     ->whereColumn('l.pre_enrollment_key', 'p.pre_enrollment_key')->whereColumn('l.revision_number', 'r.revision_number')
                     ->where('l.status', 'active')->whereNull('l.revoked_at')->where('a.platform_user_uuid', $request->user()->uuid)
-                    ->where('a.status', 'active')->whereNull('a.revoked_at'))
+                    ->where('a.status', 'active')->whereNull('a.revoked_at')->where(fn ($access) => \App\Enrollment\StudentGuardianAccess::excludeBlocked($access, $db, 'p.student_key', 'a.platform_user_uuid')))
                     ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')
                         ->where('closure.status', 'closed')->where(fn ($years) => $years->whereColumn('closure.source_year_key', 'p.academic_year_key')->orWhere(fn ($other) => $other->whereColumn('closure.destination_year_key', 'p.academic_year_key')))))
                     ->where(function ($q): void {

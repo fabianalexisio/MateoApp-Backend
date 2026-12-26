@@ -2,6 +2,7 @@
 
 namespace App\Documents;
 
+use App\Enrollment\StudentGuardianAccess;
 use Illuminate\Database\ConnectionInterface;
 
 /** The caller must also authorize the school membership and the documents plugin. */
@@ -12,6 +13,7 @@ final class GuardianCertificateAccess
         return $db->table('gestion_student_guardians as link')
             ->join('gestion_guardian_account_links as account', 'account.guardian_key', '=', 'link.guardian_key')
             ->where('link.student_key', $student)->where('account.platform_user_uuid', $actor)
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'link.student_key', 'account.platform_user_uuid'))
             ->where('account.status', 'active')->whereNull('account.revoked_at')
             ->where('link.effective_from', '<=', $today)
             ->where(fn ($q) => $q->whereNull('link.effective_until')->orWhere('link.effective_until', '>=', $today))
@@ -34,6 +36,7 @@ final class GuardianCertificateAccess
             })
             ->join('gestion_guardian_account_links as account', 'account.guardian_account_link_key', '=', 'link.guardian_account_link_key')
             ->where('p.pre_enrollment_key', $preEnrollment)->whereIn('p.status', ['pending', 'in_review', 'formalized'])
+            ->where(fn ($q) => StudentGuardianAccess::excludeBlocked($q, $db, 'p.student_key', 'account.platform_user_uuid'))
             ->where('account.platform_user_uuid', $actor)->where('account.status', 'active')->whereNull('account.revoked_at')
             ->where('link.status', 'active')->whereNull('link.revoked_at')
             ->when($db->getSchemaBuilder()->hasTable('gestion_pre_enrollment_annual_closures'), fn ($q) => $q->whereNotExists(fn ($c) => $c->selectRaw('1')->from('gestion_pre_enrollment_annual_closures as closure')

@@ -22,6 +22,7 @@ class GuardianSchoolEligibilityTest extends TestCase
         Schema::create('gestion_pre_enrollment_revisions', fn (Blueprint $t) => [$t->string('pre_enrollment_key'), $t->integer('revision_number')]);
         Schema::create('gestion_pre_guardian_links', fn (Blueprint $t) => [$t->string('pre_enrollment_key'), $t->string('guardian_account_link_key'), $t->integer('revision_number'), $t->string('status'), $t->timestamp('revoked_at')->nullable()]);
         Schema::create('gestion_pre_enrollment_annual_closures', fn (Blueprint $t) => [$t->string('source_year_key'), $t->string('destination_year_key'), $t->string('status')]);
+        Schema::create('gestion_student_guardian_access', fn (Blueprint $t) => [$t->string('student_key'), $t->string('platform_user_uuid'), $t->string('status')]);
         DB::table('gestion_academic_years')->insert([['academic_year_key' => 'old', 'status' => 'active'], ['academic_year_key' => 'new', 'status' => 'preparation']]);
         DB::table('gestion_guardian_account_links')->insert(['guardian_account_link_key' => 'account', 'guardian_key' => 'guardian', 'platform_user_uuid' => 'parent', 'status' => 'active']);
         DB::table('gestion_student_guardians')->insert([
@@ -56,6 +57,21 @@ class GuardianSchoolEligibilityTest extends TestCase
         DB::table('gestion_enrollments')->insert(['student_key' => 'first', 'academic_year_key' => 'new', 'status' => 'withdrawn']);
         self::assertFalse($eligibility->allows(DB::connection(), 'parent', '2026-12-26'));
         DB::table('gestion_enrollments')->where('student_key', 'first')->update(['status' => 'active']);
+        self::assertTrue($eligibility->allows(DB::connection(), 'parent', '2026-12-26'));
+    }
+
+    public function test_blocking_one_child_preserves_access_through_a_sibling(): void
+    {
+        DB::table('gestion_enrollments')->insert([
+            ['student_key' => 'first', 'academic_year_key' => 'new', 'status' => 'active'],
+            ['student_key' => 'second', 'academic_year_key' => 'new', 'status' => 'active'],
+        ]);
+        DB::table('gestion_student_guardian_access')->insert(['student_key' => 'first', 'platform_user_uuid' => 'parent', 'status' => 'blocked']);
+        $eligibility = new GuardianSchoolEligibility;
+        self::assertTrue($eligibility->allows(DB::connection(), 'parent', '2026-12-26'));
+        DB::table('gestion_enrollments')->where('student_key', 'second')->update(['status' => 'withdrawn']);
+        self::assertFalse($eligibility->allows(DB::connection(), 'parent', '2026-12-26'));
+        DB::table('gestion_student_guardian_access')->update(['status' => 'allowed']);
         self::assertTrue($eligibility->allows(DB::connection(), 'parent', '2026-12-26'));
     }
 }
