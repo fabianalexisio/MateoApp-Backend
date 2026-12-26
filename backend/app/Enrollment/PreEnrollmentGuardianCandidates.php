@@ -61,9 +61,20 @@ final class PreEnrollmentGuardianCandidates
                             ->whereIn('e.status', ['active', 'enrolled']);
                     });
             })
+            ->where(function ($query): void {
+                $query->whereNotExists(function ($withdrawn): void {
+                    $withdrawn->selectRaw('1')->from('gestion_enrollments as w')
+                        ->whereColumn('w.student_key', 'p.student_key')
+                        ->whereColumn('w.academic_year_key', 'p.academic_year_key')->where('w.status', 'withdrawn');
+                })->orWhereExists(function ($active): void {
+                    $active->selectRaw('1')->from('gestion_enrollments as a')
+                        ->whereColumn('a.student_key', 'p.student_key')
+                        ->whereColumn('a.academic_year_key', 'p.academic_year_key')->whereIn('a.status', ['active', 'enrolled']);
+                });
+            })
             ->whereRaw('r.revision_number = (SELECT MAX(r2.revision_number) FROM gestion_pre_enrollment_revisions r2 WHERE r2.pre_enrollment_key = p.pre_enrollment_key)')
             ->orderBy('p.pre_enrollment_key')->limit(5001)
-            ->get(['p.pre_enrollment_key', 'p.status', 'p.course_key', 'c.name as course_name', 'r.revision_number', 'r.payload_ciphertext', 'r.payload_sha256', 'r.encryption_key_version']);
+            ->get(['p.pre_enrollment_key', 'p.student_key', 'p.status', 'p.course_key', 'c.name as course_name', 'r.revision_number', 'r.payload_ciphertext', 'r.payload_sha256', 'r.encryption_key_version']);
         if ($rows->count() > 5000) {
             throw ValidationException::withMessages(['academic_year_key' => 'El año supera el límite de revisión disponible.']);
         }
@@ -86,7 +97,7 @@ final class PreEnrollmentGuardianCandidates
         foreach ($rows as $row) {
             $payload = $this->cipher->decrypt($row->payload_ciphertext, $row->payload_sha256, $school, $row->pre_enrollment_key, (int) $row->revision_number, $row->encryption_key_version);
             $primary = array_values(array_filter($payload['guardians'] ?? [], fn ($g) => is_array($g) && ($g['is_primary_contact'] ?? false) === true));
-            $student = ['pre_enrollment_key' => $row->pre_enrollment_key, 'revision_number' => (int) $row->revision_number,
+            $student = ['pre_enrollment_key' => $row->pre_enrollment_key, 'student_key' => $row->student_key, 'revision_number' => (int) $row->revision_number,
                 'name' => trim(implode(' ', array_filter([$payload['given_names'] ?? '', $payload['paternal_surname'] ?? '', $payload['maternal_surname'] ?? '']))),
                 'given_names' => (string) ($payload['given_names'] ?? ''),
                 'paternal_surname' => (string) ($payload['paternal_surname'] ?? ''),

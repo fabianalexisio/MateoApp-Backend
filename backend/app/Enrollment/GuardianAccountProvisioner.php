@@ -18,6 +18,48 @@ final class GuardianAccountProvisioner
 {
     public function __construct(private readonly PreEnrollmentCipher $cipher) {}
 
+    /** Crea una cuenta para el contacto principal de una matrícula vigente. */
+    public function createForEnrollment(ConnectionInterface $db, int $schoolId, string $year, string $enrollmentKey, string $today, string $username, string $password, int $actorId, string $actorUuid, ?string $ip): array
+    {
+        $username = Str::lower(trim($username));
+        $uuid = null;
+        $db->transaction(function () use ($db, $schoolId, $year, $enrollmentKey, $today, $username, $password, $actorId, $actorUuid, $ip, &$uuid): void {
+            if (! $db->table('gestion_installations')->where('installation_id', 1)->lockForUpdate()->first()) {
+                throw ValidationException::withMessages(['school' => 'La instalación del colegio no está disponible.']);
+            }
+            $service = new EnrollmentGuardianAccounts;
+            $guardian = $service->primary($db, $year, $enrollmentKey, $today, true);
+            if (trim((string) $guardian->given_names) === '') {
+                throw ValidationException::withMessages(['guardian' => 'El apoderado principal necesita un nombre para crear su cuenta.']);
+            }
+            $run = trim((string) ($guardian->document_number ?? ''));
+            if ($guardian->document_type !== 'rut' || Validator::make(['run' => $run], ['run' => ['required', 'regex:/\A[0-9.kK\-\s]+\z/u', new ChileanRut]])->fails()) {
+                throw ValidationException::withMessages(['guardian' => 'El apoderado principal necesita un RUN válido para crear su cuenta.']);
+            }
+            $normalize = static fn ($value): string => ltrim(strtoupper((string) preg_replace('/[^0-9kK]/', '', (string) $value)), '0');
+            $matches = $db->table('gestion_people')->where('document_type', 'rut')->get(['person_key', 'document_number'])
+                ->filter(fn ($person) => $normalize($person->document_number) === $normalize($run));
+            if ($matches->count() !== 1 || $matches->first()->person_key !== $guardian->person_key) {
+                throw ValidationException::withMessages(['guardian' => 'La identidad del apoderado requiere conciliación.']);
+            }
+            self::validatePassword($run, $password);
+            $existing = $service->verifiedAccount($db, $guardian->guardian_key, true);
+            $pending = DB::table('users')->whereRaw('LOWER(username) = ?', [$username])->where('status', 'disabled')->first(['uuid']);
+            if ($existing && (! $pending || $pending->uuid !== $existing->platform_user_uuid)) {
+                throw ValidationException::withMessages(['guardian' => 'El apoderado ya tiene una cuenta verificada.']);
+            }
+            $uuid = $this->stage($schoolId, $enrollmentKey, $username, $password, $guardian->given_names, $actorId, $ip, 'enrollment_key');
+            if (! $existing) {
+                $now = now();
+                $db->table('gestion_guardian_account_links')->insert(['guardian_account_link_key' => (string) Str::ulid(), 'guardian_key' => $guardian->guardian_key, 'platform_user_uuid' => $uuid, 'status' => 'active', 'verified_by_platform_user_uuid' => $actorUuid, 'verified_at' => $now, 'created_at' => $now, 'updated_at' => $now]);
+                $db->table('gestion_audit_events')->insert(['audit_event_key' => (string) Str::ulid(), 'actor_platform_user_uuid' => $actorUuid, 'actor_staff_key' => null, 'action' => 'enrollment.guardian_account_created', 'target_type' => 'enrollment', 'target_key' => $enrollmentKey, 'metadata_json' => '{}', 'ip_address' => $ip, 'occurred_at' => $now]);
+            }
+        });
+        $this->activate($schoolId, $uuid, $actorId, $ip);
+
+        return ['account_uuid' => $uuid];
+    }
+
     public function create(ConnectionInterface $db, int $schoolId, string $schoolUuid, string $year, string $preKey, int $revision, string $username, string $password, int $actorId, string $actorUuid, ?string $ip, ?string $guardianName = null): array
     {
         $username = Str::lower(trim($username));
@@ -173,15 +215,15 @@ final class GuardianAccountProvisioner
         }
     }
 
-    private function stage(int $schoolId, string $preKey, string $username, string $password, string $name, int $actorId, ?string $ip): string
+    private function stage(int $schoolId, string $preKey, string $username, string $password, string $name, int $actorId, ?string $ip, string $sourceField = 'pre_enrollment_key'): string
     {
         try {
-            return DB::transaction(function () use ($schoolId, $preKey, $username, $password, $name, $actorId, $ip): string {
+            return DB::transaction(function () use ($schoolId, $preKey, $username, $password, $name, $actorId, $ip, $sourceField): string {
                 $existing = DB::table('users')->whereRaw('LOWER(username) = ?', [$username])->lockForUpdate()->first();
                 if ($existing) {
                     $audit = DB::table('audit_events')->where('school_id', $schoolId)->where('action', 'guardian.account_provisioning_started')->where('target_id', $existing->uuid)->latest('id')->first();
                     $metadata = $audit ? json_decode($audit->metadata ?? '{}', true) : [];
-                    if ($existing->status === 'disabled' && ($metadata['pre_enrollment_key'] ?? null) === $preKey && Hash::check($password, $existing->password)) {
+                    if ($existing->status === 'disabled' && ($metadata[$sourceField] ?? null) === $preKey && Hash::check($password, $existing->password)) {
                         return $existing->uuid;
                     }
                     throw ValidationException::withMessages(['username' => 'Este nombre de usuario ya está en uso.']);
@@ -190,7 +232,7 @@ final class GuardianAccountProvisioner
                 $id = DB::table('users')->insertGetId(['uuid' => $uuid, 'name' => $name, 'email' => null, 'username' => $username, 'password' => Hash::make($password), 'status' => 'disabled', 'created_at' => now(), 'updated_at' => now()]);
                 $membership = DB::table('school_memberships')->insertGetId(['school_id' => $schoolId, 'user_id' => $id, 'status' => 'invited', 'created_at' => now(), 'updated_at' => now()]);
                 DB::table('school_membership_roles')->insert(['membership_id' => $membership, 'role_key' => 'guardian', 'granted_by_user_id' => $actorId, 'granted_at' => now()]);
-                app(CatalogAudit::class)->record('guardian.account_provisioning_started', $actorId, $schoolId, 'user', $uuid, ['pre_enrollment_key' => $preKey], ipAddress: $ip);
+                app(CatalogAudit::class)->record('guardian.account_provisioning_started', $actorId, $schoolId, 'user', $uuid, [$sourceField => $preKey], ipAddress: $ip);
 
                 return $uuid;
             });

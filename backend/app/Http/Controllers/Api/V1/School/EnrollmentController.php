@@ -6,6 +6,7 @@ use App\Enrollment\AdminPreEnrollmentConfirmation;
 use App\Enrollment\CourseEnrollmentSummary;
 use App\Enrollment\CourseProgression;
 use App\Enrollment\EnrollmentFichaPdf;
+use App\Enrollment\EnrollmentGuardianAccounts;
 use App\Enrollment\FamilyPreEnrollment;
 use App\Enrollment\GuardianAccountEditor;
 use App\Enrollment\GuardianAccountProvisioner;
@@ -443,6 +444,71 @@ class EnrollmentController extends Controller
             $data = $request->validate(['academic_year_key' => ['required', 'ulid']]);
 
             return (new PreEnrollmentGuardianCandidates(new PreEnrollmentCipher(config('pre-enrollment.keys', []))))->read($db, $school->uuid, $data['academic_year_key']);
+        });
+    }
+
+    public function enrolledGuardianCandidates(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school): array {
+            $data = $request->validate(['academic_year_key' => ['required', 'ulid']]);
+
+            return ['students' => (new EnrollmentGuardianAccounts)->candidates($db, $data['academic_year_key'], $this->schoolToday($db)),
+                'pre_enrollment_enabled' => in_array($school->uuid, config('pre-enrollment.enabled_schools', []), true)];
+        });
+    }
+
+    public function enrolledGuardianAccount(Request $request, School $school, SchoolDatabaseResolver $resolver, string $enrollment): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $enrollment): array {
+            $data = $request->validate(['academic_year_key' => ['required', 'ulid']]);
+            $service = new EnrollmentGuardianAccounts;
+            $guardian = $service->primary($db, $data['academic_year_key'], $enrollment, $this->schoolToday($db));
+            $link = $service->verifiedAccount($db, $guardian->guardian_key);
+            if (! $link) {
+                return ['account' => null];
+            }
+            $account = DB::table('users as u')->join('school_memberships as m', 'm.user_id', '=', 'u.id')
+                ->join('school_membership_roles as r', 'r.membership_id', '=', 'm.id')
+                ->where('u.uuid', $link->platform_user_uuid)->where('m.school_id', $school->id)->where('r.role_key', 'guardian')
+                ->first(['u.uuid', 'u.username', 'u.status as account_status', 'm.status as membership_status']);
+            if (! $account) {
+                throw ValidationException::withMessages(['account' => 'La cuenta vinculada requiere conciliación en este colegio.']);
+            }
+
+            return ['account' => $account];
+        });
+    }
+
+    public function saveEnrolledGuardianAccount(Request $request, School $school, SchoolDatabaseResolver $resolver, string $enrollment): JsonResponse
+    {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $enrollment): array {
+            $data = $request->validate([
+                'academic_year_key' => ['required', 'ulid'],
+                'username' => [$request->isMethod('post') ? 'required' : 'sometimes', 'required', 'string', 'max:80', 'regex:/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/'],
+                'password' => [$request->isMethod('post') ? 'required' : 'sometimes', 'required', 'string', 'max:255', 'confirmed'],
+            ]);
+            if ($request->isMethod('post')) {
+                return (new GuardianAccountProvisioner(new PreEnrollmentCipher(config('pre-enrollment.keys', []))))->createForEnrollment(
+                    $db, $school->id, $data['academic_year_key'], $enrollment, $this->schoolToday($db), $data['username'], $data['password'], $request->user()->id, $request->user()->uuid, $request->ip()
+                );
+            }
+            if (! isset($data['username']) && ! isset($data['password'])) {
+                throw ValidationException::withMessages(['account' => 'Indica un nombre de usuario o contraseña para actualizar.']);
+            }
+            $db->transaction(function () use ($db, $school, $request, $enrollment, $data): void {
+                $service = new EnrollmentGuardianAccounts;
+                $guardian = $service->primary($db, $data['academic_year_key'], $enrollment, $this->schoolToday($db), true);
+                $link = $service->verifiedAccount($db, $guardian->guardian_key, true);
+                if (! $link) {
+                    throw ValidationException::withMessages(['account' => 'No hay una cuenta verificada para este apoderado.']);
+                }
+                if (isset($data['password'])) {
+                    GuardianAccountProvisioner::validatePassword((string) ($guardian->document_number ?? ''), $data['password']);
+                }
+                app(GuardianAccountEditor::class)->update($school->id, $link->platform_user_uuid, $request->user()->id, $data, $request->ip());
+            });
+
+            return ['updated' => true];
         });
     }
 
