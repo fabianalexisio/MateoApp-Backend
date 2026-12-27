@@ -26,6 +26,7 @@ class AcademicOrganizationController extends Controller
             return [
                 'years' => $db->table('gestion_academic_years')->orderByDesc('year_number')->get(),
                 'staff_start_ready' => $db->getSchemaBuilder()->hasColumn('gestion_academic_years', 'staff_starts_on'),
+                'staff_end_ready' => $db->getSchemaBuilder()->hasColumn('gestion_academic_years', 'staff_ends_on'),
                 'courses' => $db->table('gestion_courses')->orderBy('name')->get(),
                 'course_days_ready' => $courseDaysReady,
                 'course_days' => $courseDaysReady ? $db->table('gestion_course_day_profiles')->get(['course_key', 'day_type', 'session_code']) : [],
@@ -44,6 +45,7 @@ class AcademicOrganizationController extends Controller
             'year_number' => ['required', 'integer', 'between:2000,2100'],
             'starts_on' => ['nullable', 'date_format:Y-m-d'],
             'staff_starts_on' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            'staff_ends_on' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'ends_on' => ['nullable', 'date_format:Y-m-d'],
             'regime' => ['sometimes', 'required', 'in:semester,trimester,custom'],
             'periods' => ['required_with:regime', 'array', 'min:1', 'max:6'],
@@ -60,6 +62,9 @@ class AcademicOrganizationController extends Controller
         }
         if (isset($data['staff_starts_on']) && (int) substr($data['staff_starts_on'], 0, 4) !== (int) $data['year_number']) {
             throw ValidationException::withMessages(['staff_starts_on' => 'La fecha de funcionarios debe pertenecer al año seleccionado.']);
+        }
+        if (isset($data['staff_ends_on']) && (int) substr($data['staff_ends_on'], 0, 4) !== (int) $data['year_number']) {
+            throw ValidationException::withMessages(['staff_ends_on' => 'La fecha de funcionarios debe pertenecer al año seleccionado.']);
         }
         if ($data['starts_on'] !== null && $data['ends_on'] !== null && $data['starts_on'] > $data['ends_on']) {
             throw ValidationException::withMessages(['ends_on' => 'El término no puede ser anterior al inicio.']);
@@ -85,6 +90,9 @@ class AcademicOrganizationController extends Controller
                 if (array_key_exists('staff_starts_on', $data) && ! $db->getSchemaBuilder()->hasColumn('gestion_academic_years', 'staff_starts_on')) {
                     throw ValidationException::withMessages(['staff_starts_on' => 'La base del colegio debe actualizarse para registrar el inicio de funcionarios.']);
                 }
+                if (array_key_exists('staff_ends_on', $data) && ! $db->getSchemaBuilder()->hasColumn('gestion_academic_years', 'staff_ends_on')) {
+                    throw ValidationException::withMessages(['staff_ends_on' => 'La base del colegio debe actualizarse para registrar el término de funcionarios.']);
+                }
                 if ($yearKey !== null && (! Str::isUlid($yearKey) || ! $db->table('gestion_academic_years')->where('academic_year_key', $yearKey)->where('establishment_key', $establishmentKey)->exists())) {
                     abort(404);
                 }
@@ -96,13 +104,21 @@ class AcademicOrganizationController extends Controller
                     throw ValidationException::withMessages(['year_number' => 'Este año escolar ya existe.']);
                 }
                 $key = $yearKey ?? (string) Str::ulid();
+                $existing = $yearKey === null ? null : $db->table('gestion_academic_years')->where('academic_year_key', $key)->lockForUpdate()->first();
+                foreach (['staff_starts_on', 'staff_ends_on'] as $field) {
+                    $value = array_key_exists($field, $data) ? $data[$field] : ($existing->$field ?? null);
+                    if ($value !== null && (int) substr($value, 0, 4) !== (int) $data['year_number']) {
+                        throw ValidationException::withMessages([$field => 'Actualiza la fecha de funcionarios al cambiar el año escolar.']);
+                    }
+                }
+                $staffStart = array_key_exists('staff_starts_on', $data) ? $data['staff_starts_on'] : ($existing->staff_starts_on ?? null);
+                $staffEnd = array_key_exists('staff_ends_on', $data) ? $data['staff_ends_on'] : ($existing->staff_ends_on ?? null);
+                if ($staffStart !== null && $staffEnd !== null && $staffStart > $staffEnd) {
+                    throw ValidationException::withMessages(['staff_ends_on' => 'El término de funcionarios no puede ser anterior a su inicio.']);
+                }
                 if ($yearKey === null) {
                     $db->table('gestion_academic_years')->insert(['academic_year_key' => $key, 'establishment_key' => $establishmentKey, ...$data, 'status' => 'preparation', 'created_at' => now(), 'updated_at' => now()]);
                 } else {
-                    $existing = $db->table('gestion_academic_years')->where('academic_year_key', $key)->lockForUpdate()->first();
-                    if (! array_key_exists('staff_starts_on', $data) && isset($existing->staff_starts_on) && (int) substr($existing->staff_starts_on, 0, 4) !== (int) $data['year_number']) {
-                        throw ValidationException::withMessages(['staff_starts_on' => 'Actualiza la fecha de funcionarios al cambiar el año escolar.']);
-                    }
                     if ((int) $existing->year_number !== (int) $data['year_number'] && $db->table('gestion_courses')->where('academic_year_key', $key)->exists()) {
                         throw ValidationException::withMessages(['year_number' => 'No se puede cambiar el año cuando ya tiene cursos.']);
                     }
