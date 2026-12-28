@@ -281,6 +281,13 @@ rechaza sus escrituras, manteniendo operativos años y cursos. No sustituye una
 verificación exhaustiva de la migración o sus restricciones.
 `POST .../academic-organization/subjects` crea y `PUT .../subjects/{subjectKey}`
 edita nombre, código opcional, tipo de evaluación, color opcional y estado.
+Con la actualización 028, `preschool_curriculum_ready` habilita espacios propios
+de Parvularia con `curriculum_scope=preschool`, `assessment_type=none` y una
+lista opcional `nuclei` de códigos de `preschool_nuclei`. La respuesta incluye
+los vínculos activos en `preschool_subject_nuclei`. Al editar, omitir la lista
+conserva los vínculos y una lista vacía los desactiva. El ámbito no se cambia.
+Los espacios solo se vinculan con cursos de Parvularia; mientras estén activos,
+el curso no puede cambiar a otro nivel. El esquema anterior sigue disponible.
 `PUT .../courses/{courseKey}/subjects/{subjectKey}` activa o desactiva la
 relación por curso; no borra la relación ni requiere docente. El servidor
 rechaza asignaturas de otra instalación, nombres o códigos duplicados, la

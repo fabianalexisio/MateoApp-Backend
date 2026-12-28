@@ -17,10 +17,22 @@ use Throwable;
 
 class AcademicOrganizationController extends Controller
 {
+    private const PRESCHOOL_NUCLEI = [
+        ['code' => 'identity_autonomy', 'name' => 'Identidad y Autonomía', 'domain' => 'Desarrollo Personal y Social'],
+        ['code' => 'coexistence_citizenship', 'name' => 'Convivencia y Ciudadanía', 'domain' => 'Desarrollo Personal y Social'],
+        ['code' => 'body_movement', 'name' => 'Corporalidad y Movimiento', 'domain' => 'Desarrollo Personal y Social'],
+        ['code' => 'verbal_language', 'name' => 'Lenguaje Verbal', 'domain' => 'Comunicación Integral'],
+        ['code' => 'artistic_languages', 'name' => 'Lenguajes Artísticos', 'domain' => 'Comunicación Integral'],
+        ['code' => 'natural_environment', 'name' => 'Exploración del Entorno Natural', 'domain' => 'Interacción y Comprensión del Entorno'],
+        ['code' => 'sociocultural_environment', 'name' => 'Comprensión del Entorno Sociocultural', 'domain' => 'Interacción y Comprensión del Entorno'],
+        ['code' => 'mathematical_thinking', 'name' => 'Pensamiento Matemático', 'domain' => 'Interacción y Comprensión del Entorno'],
+    ];
+
     public function index(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
     {
         return $this->operate($request, $school, $resolver, function (ConnectionInterface $db): array {
             $ready = $this->subjectSchemaReady($db);
+            $preschoolReady = $ready && $this->preschoolCurriculumReady($db);
             $courseDaysReady = $this->courseDaySchemaReady($db);
 
             return [
@@ -33,6 +45,9 @@ class AcademicOrganizationController extends Controller
                 'year_settings' => $db->table('gestion_academic_year_settings')->get(['academic_year_key', 'regime_code']),
                 'periods' => $db->table('gestion_academic_periods')->orderBy('period_order')->get(),
                 'subjects_ready' => $ready,
+                'preschool_curriculum_ready' => $preschoolReady,
+                'preschool_nuclei' => self::PRESCHOOL_NUCLEI,
+                'preschool_subject_nuclei' => $preschoolReady ? $db->table('gestion_preschool_subject_nuclei')->where('is_active', true)->get(['subject_key', 'nucleus_code']) : [],
                 'subjects' => $ready ? $db->table('gestion_subjects')->orderBy('name')->get() : [],
                 'course_subjects' => $ready ? $db->table('gestion_course_subjects')->get(['course_key', 'subject_key', 'is_active']) : [],
             ];
@@ -214,6 +229,12 @@ class AcademicOrganizationController extends Controller
                     if ($existing->academic_year_key !== $data['academic_year_key']) {
                         throw ValidationException::withMessages(['academic_year_key' => 'Un curso no puede cambiar de año.']);
                     }
+                    $nextLevel = array_key_exists('education_level_code', $data) ? $data['education_level_code'] : $existing->education_level_code;
+                    if ($nextLevel !== 'parvularia' && $this->subjectSchemaReady($db) && $this->preschoolCurriculumReady($db)
+                        && $db->table('gestion_course_subjects as link')->join('gestion_subjects as subject', 'subject.subject_key', '=', 'link.subject_key')
+                            ->where('link.course_key', $courseKey)->where('link.is_active', true)->where('subject.curriculum_scope', 'preschool')->exists()) {
+                        throw ValidationException::withMessages(['education_level_code' => 'Desvincula primero los espacios de Parvularia de este curso.']);
+                    }
                     if (isset($data['capacity']) && $db->table('gestion_enrollments')->where('course_key', $courseKey)->whereIn('status', ['active', 'enrolled'])->count() > $data['capacity']) {
                         throw ValidationException::withMessages(['capacity' => 'El cupo no puede ser menor que las matrículas existentes.']);
                     }
@@ -251,18 +272,28 @@ class AcademicOrganizationController extends Controller
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160', 'regex:/\S/u'],
             'education_code' => ['nullable', 'string', 'max:40', 'regex:/\S/u'],
-            'assessment_type' => ['required', 'in:numeric,conceptual'],
+            'assessment_type' => ['required', 'in:numeric,conceptual,none'],
+            'curriculum_scope' => ['sometimes', 'in:general,preschool'],
+            'nuclei' => ['sometimes', 'array', 'max:8'],
+            'nuclei.*' => ['required', 'distinct', 'in:identity_autonomy,coexistence_citizenship,body_movement,verbal_language,artistic_languages,natural_environment,sociocultural_environment,mathematical_thinking'],
             'color_hex' => ['nullable', 'regex:/\A#[0-9a-fA-F]{6}\z/'],
             'is_active' => ['required', 'boolean'],
         ]);
         $data['name'] = trim($data['name']);
         $data['education_code'] = isset($data['education_code']) ? trim($data['education_code']) : null;
         $data['color_hex'] = isset($data['color_hex']) ? strtoupper($data['color_hex']) : null;
+        $requestedScope = $data['curriculum_scope'] ?? null;
+        $nuclei = $data['nuclei'] ?? null;
+        unset($data['curriculum_scope'], $data['nuclei']);
 
-        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $data, $subjectKey): array {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $data, $subjectKey, $requestedScope, $nuclei): array {
             $this->requireSubjectSchema($db);
+            $preschoolReady = $this->preschoolCurriculumReady($db);
+            if (! $preschoolReady && ($requestedScope === 'preschool' || $nuclei !== null)) {
+                throw ValidationException::withMessages(['curriculum_scope' => 'La base del colegio debe actualizarse para configurar Parvularia.']);
+            }
 
-            return $db->transaction(function () use ($db, $request, $school, $data, $subjectKey): array {
+            return $db->transaction(function () use ($db, $request, $school, $data, $subjectKey, $requestedScope, $nuclei, $preschoolReady): array {
                 $establishmentKey = $this->ensureEstablishment($db, $school);
                 $existing = null;
                 if ($subjectKey !== null) {
@@ -277,7 +308,20 @@ class AcademicOrganizationController extends Controller
                         throw ValidationException::withMessages(['is_active' => 'La asignatura tiene docentes vigentes o programados; primero debes gestionar sus asignaciones.']);
                     }
                 }
+                $scope = $existing->curriculum_scope ?? $requestedScope ?? 'general';
+                if ($existing !== null && $requestedScope !== null && $requestedScope !== $scope) {
+                    throw ValidationException::withMessages(['curriculum_scope' => 'No se puede cambiar el ámbito de una asignatura existente.']);
+                }
+                if (($scope === 'preschool' && $data['assessment_type'] !== 'none') || ($scope === 'general' && $data['assessment_type'] === 'none')) {
+                    throw ValidationException::withMessages(['assessment_type' => 'El tipo de evaluación no corresponde al ámbito seleccionado.']);
+                }
+                if ($scope !== 'preschool' && $nuclei !== null) {
+                    throw ValidationException::withMessages(['nuclei' => 'Los núcleos corresponden a espacios de Parvularia.']);
+                }
                 $duplicate = $db->table('gestion_subjects')->where('establishment_key', $establishmentKey)->whereRaw('LOWER(name) = ?', [mb_strtolower($data['name'])]);
+                if ($preschoolReady) {
+                    $duplicate->where('curriculum_scope', $scope);
+                }
                 if ($subjectKey !== null) {
                     $duplicate->where('subject_key', '!=', $subjectKey);
                 }
@@ -294,10 +338,22 @@ class AcademicOrganizationController extends Controller
                     }
                 }
                 $key = $subjectKey ?? (string) Str::ulid();
+                if ($preschoolReady) {
+                    $data['curriculum_scope'] = $scope;
+                }
                 if ($existing === null) {
                     $db->table('gestion_subjects')->insert(['subject_key' => $key, 'establishment_key' => $establishmentKey, ...$data, 'created_at' => now(), 'updated_at' => now()]);
                 } else {
                     $db->table('gestion_subjects')->where('subject_key', $key)->update([...$data, 'updated_at' => now()]);
+                }
+                if ($scope === 'preschool' && $nuclei !== null) {
+                    $db->table('gestion_preschool_subject_nuclei')->where('subject_key', $key)->update(['is_active' => false, 'updated_at' => now()]);
+                    foreach ($nuclei as $nucleus) {
+                        $db->table('gestion_preschool_subject_nuclei')->updateOrInsert(
+                            ['subject_key' => $key, 'nucleus_code' => $nucleus],
+                            ['is_active' => true, 'updated_at' => now()],
+                        );
+                    }
                 }
                 $this->audit($db, $request, $existing ? 'academic.subject_updated' : 'academic.subject_created', 'subject', $key);
 
@@ -317,9 +373,12 @@ class AcademicOrganizationController extends Controller
             return $db->transaction(function () use ($db, $request, $school, $courseKey, $subjectKey, $data): array {
                 $establishmentKey = $this->ensureEstablishment($db, $school);
                 $course = $db->table('gestion_courses as course')->join('gestion_academic_years as year', 'year.academic_year_key', '=', 'course.academic_year_key')
-                    ->where('course.course_key', $courseKey)->where('year.establishment_key', $establishmentKey)->lockForUpdate()->first(['course.course_key']);
+                    ->where('course.course_key', $courseKey)->where('year.establishment_key', $establishmentKey)->lockForUpdate()->first(['course.course_key', 'course.education_level_code']);
                 $subject = $db->table('gestion_subjects')->where('subject_key', $subjectKey)->where('establishment_key', $establishmentKey)->lockForUpdate()->first();
                 abort_unless($course !== null && $subject !== null, 404);
+                if ($data['is_active'] && ($subject->curriculum_scope ?? 'general') === 'preschool' && $course->education_level_code !== 'parvularia') {
+                    throw ValidationException::withMessages(['course' => 'Este espacio solo puede vincularse a cursos de Parvularia.']);
+                }
                 if ($data['is_active'] && ! $subject->is_active) {
                     throw ValidationException::withMessages(['is_active' => 'Activa la asignatura antes de incorporarla al curso.']);
                 }
@@ -895,6 +954,13 @@ class AcademicOrganizationController extends Controller
         if (! $this->subjectSchemaReady($db)) {
             throw ValidationException::withMessages(['subjects' => 'La base del colegio aún debe actualizarse para usar asignaturas.']);
         }
+    }
+
+    private function preschoolCurriculumReady(ConnectionInterface $db): bool
+    {
+        $schema = $db->getSchemaBuilder();
+
+        return $schema->hasColumn('gestion_subjects', 'curriculum_scope') && $schema->hasTable('gestion_preschool_subject_nuclei');
     }
 
     private function ensureEstablishment(ConnectionInterface $db, School $school): string

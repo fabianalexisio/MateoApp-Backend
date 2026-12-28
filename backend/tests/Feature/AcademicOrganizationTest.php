@@ -300,6 +300,47 @@ class AcademicOrganizationTest extends CatalogTestCase
         $this->postJson("$base/subjects", ['name' => 'Tecnología', 'assessment_type' => 'numeric', 'is_active' => true])->assertUnprocessable();
     }
 
+    public function test_preschool_spaces_require_the_migration_and_remain_scoped_to_the_school(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $other = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $outsider = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $this->prepareAcademicSchool($other, $outsider);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        $space = ['name' => 'Taller propio', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'nuclei' => ['artistic_languages', 'body_movement']];
+
+        $this->actingAs($admin)->getJson($base)->assertOk()->assertJsonPath('data.preschool_curriculum_ready', false)->assertJsonCount(8, 'data.preschool_nuclei');
+        $this->postJson("$base/subjects", $space)->assertUnprocessable();
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('curriculum_scope')->default('general'));
+        Schema::connection($db)->create('gestion_preschool_subject_nuclei', function (Blueprint $t): void {
+            $t->string('subject_key');
+            $t->string('nucleus_code');
+            $t->boolean('is_active');
+            $t->timestamp('updated_at')->nullable();
+            $t->primary(['subject_key', 'nucleus_code']);
+        });
+        $this->actingAs($outsider)->postJson("$base/subjects", $space)->assertForbidden();
+        $this->actingAs($admin)->postJson("$base/subjects", [...$space, 'nuclei' => ['not_a_nucleus']])->assertUnprocessable();
+        $this->postJson("$base/subjects", [...$space, 'assessment_type' => 'numeric'])->assertUnprocessable();
+        $subject = $this->postJson("$base/subjects", $space)->assertCreated()->json('data.subject_key');
+        $this->getJson($base)->assertOk()->assertJsonPath('data.preschool_curriculum_ready', true)->assertJsonCount(2, 'data.preschool_subject_nuclei');
+        $this->putJson("$base/subjects/$subject", [...$space, 'nuclei' => ['verbal_language']])->assertOk();
+        self::assertSame(1, DB::connection($db)->table('gestion_preschool_subject_nuclei')->where('subject_key', $subject)->where('is_active', true)->count());
+        $this->putJson("$base/subjects/$subject", [...$space, 'curriculum_scope' => 'general', 'assessment_type' => 'numeric'])->assertUnprocessable();
+
+        $year = $this->postJson("$base/years", ['year_number' => 2027])->assertCreated()->json('data.academic_year_key');
+        $preschool = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => 'NT1', 'education_level_code' => 'parvularia'])->assertCreated()->json('data.course_key');
+        $primary = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => '1 A', 'education_level_code' => 'basica'])->assertCreated()->json('data.course_key');
+        $this->putJson("$base/courses/$primary/subjects/$subject", ['is_active' => true])->assertUnprocessable();
+        $this->putJson("$base/courses/$preschool/subjects/$subject", ['is_active' => true])->assertOk();
+        $this->putJson("$base/courses/$preschool", ['academic_year_key' => $year, 'name' => 'NT1', 'education_level_code' => 'basica'])->assertUnprocessable();
+        $otherBase = "/api/v1/catalog/schools/{$other->uuid}/academic-organization";
+        $this->actingAs($outsider)->getJson($otherBase)->assertOk()->assertJsonCount(0, 'data.subjects');
+        $this->putJson("$otherBase/courses/$preschool/subjects/$subject", ['is_active' => true])->assertNotFound();
+    }
+
     public function test_subjects_can_be_managed_and_linked_to_courses_without_a_teacher(): void
     {
         $school = School::factory()->create(['status' => 'active']);
