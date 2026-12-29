@@ -385,6 +385,25 @@ class AcademicOrganizationTest extends CatalogTestCase
         self::assertSame(0, DB::connection($otherDb)->table('gestion_course_subjects')->count());
     }
 
+    public function test_subject_icon_is_optional_validated_and_preserved_when_omitted(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        $subject = ['name' => 'Taller', 'assessment_type' => 'numeric', 'is_active' => true];
+        $this->actingAs($admin)->getJson($base)->assertOk()->assertJsonPath('data.subject_icons_ready', false);
+        $this->postJson("$base/subjects", [...$subject, 'icon_key' => 'nursing'])->assertUnprocessable();
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $table) => $table->string('icon_key', 32)->nullable());
+        $this->postJson("$base/subjects", [...$subject, 'icon_key' => 'invalid'])->assertUnprocessable();
+        $key = $this->postJson("$base/subjects", [...$subject, 'icon_key' => 'nursing'])->assertCreated()->json('data.subject_key');
+        $this->getJson($base)->assertOk()->assertJsonPath('data.subject_icons_ready', true)->assertJsonPath('data.subjects.0.icon_key', 'nursing');
+        $this->putJson("$base/subjects/$key", $subject)->assertOk();
+        self::assertSame('nursing', DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('icon_key'));
+        $this->putJson("$base/subjects/$key", [...$subject, 'icon_key' => null])->assertOk();
+        self::assertNull(DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('icon_key'));
+    }
+
     public function test_year_and_periods_can_be_prepared_without_dates_and_completed_later(): void
     {
         $school = School::factory()->create(['status' => 'active']);

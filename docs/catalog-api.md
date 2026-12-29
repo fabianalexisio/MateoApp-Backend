@@ -283,6 +283,12 @@ rechaza sus escrituras, manteniendo operativos años y cursos. No sustituye una
 verificación exhaustiva de la migración o sus restricciones.
 `POST .../academic-organization/subjects` crea y `PUT .../subjects/{subjectKey}`
 edita nombre, código opcional, tipo de evaluación, color opcional y estado.
+La respuesta `subject_icons_ready` indica la presencia de la columna añadida
+por 029. Cuando está disponible, `icon_key` admite una clave del catálogo de
+íconos o `null` para selección automática; omitirlo al editar conserva el valor.
+Si falta la columna, enviar el campo devuelve 422 y las escrituras anteriores
+siguen funcionando. Los íconos son una preferencia visual del colegio y no
+constituyen códigos curriculares oficiales.
 Con la actualización 028, `preschool_curriculum_ready` habilita espacios propios
 de Parvularia con `curriculum_scope=preschool`, `assessment_type=none` y una
 lista opcional `nuclei` de códigos de `preschool_nuclei`. La respuesta incluye

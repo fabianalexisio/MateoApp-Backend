@@ -45,6 +45,7 @@ class AcademicOrganizationController extends Controller
                 'year_settings' => $db->table('gestion_academic_year_settings')->get(['academic_year_key', 'regime_code']),
                 'periods' => $db->table('gestion_academic_periods')->orderBy('period_order')->get(),
                 'subjects_ready' => $ready,
+                'subject_icons_ready' => $ready && $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'icon_key'),
                 'preschool_curriculum_ready' => $preschoolReady,
                 'preschool_nuclei' => self::PRESCHOOL_NUCLEI,
                 'preschool_subject_nuclei' => $preschoolReady ? $db->table('gestion_preschool_subject_nuclei')->where('is_active', true)->get(['subject_key', 'nucleus_code']) : [],
@@ -273,6 +274,7 @@ class AcademicOrganizationController extends Controller
             'name' => ['required', 'string', 'max:160', 'regex:/\S/u'],
             'education_code' => ['nullable', 'string', 'max:40', 'regex:/\S/u'],
             'assessment_type' => ['required', 'in:numeric,conceptual,none'],
+            'icon_key' => ['sometimes', 'nullable', 'in:language,math,physical,science,history,english,music,art,technology,religion,orientation,nursing,construction,mechanics,electricity,gastronomy,computing'],
             'curriculum_scope' => ['sometimes', 'in:general,preschool'],
             'nuclei' => ['sometimes', 'array', 'max:8'],
             'nuclei.*' => ['required', 'distinct', 'in:identity_autonomy,coexistence_citizenship,body_movement,verbal_language,artistic_languages,natural_environment,sociocultural_environment,mathematical_thinking'],
@@ -289,6 +291,9 @@ class AcademicOrganizationController extends Controller
         return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $data, $subjectKey, $requestedScope, $nuclei): array {
             $this->requireSubjectSchema($db);
             $preschoolReady = $this->preschoolCurriculumReady($db);
+            if (array_key_exists('icon_key', $data) && ! $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'icon_key')) {
+                throw ValidationException::withMessages(['icon_key' => 'La base del colegio debe actualizarse para personalizar el ícono.']);
+            }
             if (! $preschoolReady && ($requestedScope === 'preschool' || $nuclei !== null)) {
                 throw ValidationException::withMessages(['curriculum_scope' => 'La base del colegio debe actualizarse para configurar Parvularia.']);
             }
