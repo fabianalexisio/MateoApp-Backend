@@ -51,6 +51,8 @@ Las rutas usan sesión y CSRF. Requieren usuario, colegio y membresía activos c
 
 `GET /me/schools` devuelve los colegios activos con membresía y rol reconocidos. Actualmente solo `school_admin` recibe módulos escolares; el resto entra sin módulos hasta adoptar permisos específicos. Usuarios y accesos no aparece si Directorio no está habilitado.
 
+Al crear un colegio, `POST /schools` rechaza con error 422 los códigos reservados `HERRAMIENTAS`, `HORAS-PIE`, `MODULOS` y `ACERCA`. La validación protege rutas públicas y no modifica colegios existentes; las rutas deben habilitarse solo después de verificar que no existan colisiones y publicar la validación.
+
 | Método y ruta | Operación |
 | --- | --- |
 | `GET /schools/{uuid}/directory/staff` | Lista paginada del personal. |

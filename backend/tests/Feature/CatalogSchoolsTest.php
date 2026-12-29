@@ -8,6 +8,21 @@ use Tests\CatalogTestCase;
 
 class CatalogSchoolsTest extends CatalogTestCase
 {
+    public function test_public_page_names_cannot_be_used_as_school_codes(): void
+    {
+        $this->actingAs($this->platformAdmin());
+
+        foreach (['HERRAMIENTAS', 'HORAS-PIE', 'MODULOS', 'ACERCA'] as $code) {
+            $this->postJson('/api/v1/catalog/schools', [
+                'code' => $code,
+                'slug' => strtolower($code),
+                'name' => 'Colegio de Prueba',
+            ])->assertUnprocessable()->assertJsonValidationErrors('code');
+        }
+
+        $this->assertDatabaseCount('schools', 0);
+    }
+
     public function test_a_superadmin_can_create_a_school_without_reusing_a_code(): void
     {
         $admin = $this->platformAdmin();

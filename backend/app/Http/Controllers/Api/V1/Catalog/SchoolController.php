@@ -32,7 +32,7 @@ class SchoolController extends Controller
         $request->merge(['slug' => Str::lower(trim((string) $request->input('slug', '')))]);
 
         $data = $request->validate([
-            'code' => ['required', 'string', 'max:50', 'regex:/^[A-Z0-9_-]+$/', Rule::unique('schools', 'code')],
+            'code' => ['required', 'string', 'max:50', 'regex:/^[A-Z0-9_-]+$/', Rule::notIn(['HERRAMIENTAS', 'HORAS-PIE', 'MODULOS', 'ACERCA']), Rule::unique('schools', 'code')],
             'slug' => ['required', 'string', 'max:120', 'alpha_dash:ascii', Rule::unique('schools', 'slug')],
             'name' => ['required', 'string', 'max:150'],
             'country_code' => ['sometimes', 'string', 'size:2', 'in:CL'],
