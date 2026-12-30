@@ -289,6 +289,12 @@ por 029. Cuando está disponible, `icon_key` admite una clave del catálogo de
 Si falta la columna, enviar el campo devuelve 422 y las escrituras anteriores
 siguen funcionando. Los íconos son una preferencia visual del colegio y no
 constituyen códigos curriculares oficiales.
+La respuesta `subject_short_names_ready` indica si Gestión tiene la columna de
+la actualización 030. Cuando está disponible, `short_name` admite texto no
+vacío de hasta 80 caracteres o `null`; al editar, omitir el campo conserva su
+valor. Si falta la columna, enviar el campo devuelve 422; las escrituras de
+clientes anteriores siguen funcionando. Es una preferencia visual, no sustituye
+el nombre completo ni es un código oficial.
 Con la actualización 028, `preschool_curriculum_ready` habilita espacios propios
 de Parvularia con `curriculum_scope=preschool`, `assessment_type=none` y una
 lista opcional `nuclei` de códigos de `preschool_nuclei`. La respuesta incluye

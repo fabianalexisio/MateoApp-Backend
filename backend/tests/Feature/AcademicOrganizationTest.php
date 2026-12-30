@@ -314,6 +314,7 @@ class AcademicOrganizationTest extends CatalogTestCase
         $this->actingAs($admin)->getJson($base)->assertOk()->assertJsonPath('data.preschool_curriculum_ready', false)->assertJsonCount(8, 'data.preschool_nuclei');
         $this->postJson("$base/subjects", $space)->assertUnprocessable();
         Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('curriculum_scope')->default('general'));
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('short_name', 80)->nullable());
         Schema::connection($db)->create('gestion_preschool_subject_nuclei', function (Blueprint $t): void {
             $t->string('subject_key');
             $t->string('nucleus_code');
@@ -324,9 +325,10 @@ class AcademicOrganizationTest extends CatalogTestCase
         $this->actingAs($outsider)->postJson("$base/subjects", $space)->assertForbidden();
         $this->actingAs($admin)->postJson("$base/subjects", [...$space, 'nuclei' => ['not_a_nucleus']])->assertUnprocessable();
         $this->postJson("$base/subjects", [...$space, 'assessment_type' => 'numeric'])->assertUnprocessable();
-        $subject = $this->postJson("$base/subjects", $space)->assertCreated()->json('data.subject_key');
-        $this->getJson($base)->assertOk()->assertJsonPath('data.preschool_curriculum_ready', true)->assertJsonCount(2, 'data.preschool_subject_nuclei');
+        $subject = $this->postJson("$base/subjects", [...$space, 'short_name' => 'Taller'])->assertCreated()->json('data.subject_key');
+        $this->getJson($base)->assertOk()->assertJsonPath('data.preschool_curriculum_ready', true)->assertJsonPath('data.subjects.0.short_name', 'Taller')->assertJsonCount(2, 'data.preschool_subject_nuclei');
         $this->putJson("$base/subjects/$subject", [...$space, 'nuclei' => ['verbal_language']])->assertOk();
+        self::assertSame('Taller', DB::connection($db)->table('gestion_subjects')->where('subject_key', $subject)->value('short_name'));
         self::assertSame(1, DB::connection($db)->table('gestion_preschool_subject_nuclei')->where('subject_key', $subject)->where('is_active', true)->count());
         $this->putJson("$base/subjects/$subject", [...$space, 'curriculum_scope' => 'general', 'assessment_type' => 'numeric'])->assertUnprocessable();
 
@@ -402,6 +404,28 @@ class AcademicOrganizationTest extends CatalogTestCase
         self::assertSame('nursing', DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('icon_key'));
         $this->putJson("$base/subjects/$key", [...$subject, 'icon_key' => null])->assertOk();
         self::assertNull(DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('icon_key'));
+    }
+
+    public function test_subject_short_name_is_optional_validated_and_scoped_to_the_school(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        $subject = ['name' => 'Historia, Geografía y Ciencias Sociales', 'assessment_type' => 'numeric', 'is_active' => true];
+        $this->actingAs($admin)->getJson($base)->assertOk()->assertJsonPath('data.subject_short_names_ready', false);
+        $this->postJson("$base/subjects", [...$subject, 'short_name' => 'Historia'])->assertUnprocessable();
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $table) => $table->string('short_name', 80)->nullable());
+        $this->postJson("$base/subjects", [...$subject, 'short_name' => str_repeat('x', 81)])->assertUnprocessable();
+        $key = $this->postJson("$base/subjects", [...$subject, 'short_name' => '  Historia y Cs. Sociales  '])->assertCreated()->json('data.subject_key');
+        $this->getJson($base)->assertOk()->assertJsonPath('data.subject_short_names_ready', true)
+            ->assertJsonPath('data.subjects.0.name', $subject['name'])->assertJsonPath('data.subjects.0.short_name', 'Historia y Cs. Sociales');
+        $this->putJson("$base/subjects/$key", $subject)->assertOk();
+        self::assertSame('Historia y Cs. Sociales', DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('short_name'));
+        $this->putJson("$base/subjects/$key", [...$subject, 'short_name' => null])->assertOk();
+        self::assertNull(DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('short_name'));
+        $outsider = User::factory()->create()->refresh();
+        $this->actingAs($outsider)->putJson("$base/subjects/$key", [...$subject, 'short_name' => 'Ajeno'])->assertForbidden();
     }
 
     public function test_year_and_periods_can_be_prepared_without_dates_and_completed_later(): void

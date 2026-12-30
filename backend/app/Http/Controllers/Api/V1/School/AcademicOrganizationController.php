@@ -46,6 +46,7 @@ class AcademicOrganizationController extends Controller
                 'periods' => $db->table('gestion_academic_periods')->orderBy('period_order')->get(),
                 'subjects_ready' => $ready,
                 'subject_icons_ready' => $ready && $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'icon_key'),
+                'subject_short_names_ready' => $ready && $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'short_name'),
                 'preschool_curriculum_ready' => $preschoolReady,
                 'preschool_nuclei' => self::PRESCHOOL_NUCLEI,
                 'preschool_subject_nuclei' => $preschoolReady ? $db->table('gestion_preschool_subject_nuclei')->where('is_active', true)->get(['subject_key', 'nucleus_code']) : [],
@@ -272,6 +273,7 @@ class AcademicOrganizationController extends Controller
     {
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160', 'regex:/\S/u'],
+            'short_name' => ['sometimes', 'nullable', 'string', 'max:80', 'regex:/\S/u'],
             'education_code' => ['nullable', 'string', 'max:40', 'regex:/\S/u'],
             'assessment_type' => ['required', 'in:numeric,conceptual,none'],
             'icon_key' => ['sometimes', 'nullable', 'in:language,math,physical,science,history,english,music,art,technology,religion,orientation,nursing,construction,mechanics,electricity,gastronomy,computing'],
@@ -282,6 +284,9 @@ class AcademicOrganizationController extends Controller
             'is_active' => ['required', 'boolean'],
         ]);
         $data['name'] = trim($data['name']);
+        if (array_key_exists('short_name', $data)) {
+            $data['short_name'] = $data['short_name'] === null ? null : trim($data['short_name']);
+        }
         $data['education_code'] = isset($data['education_code']) ? trim($data['education_code']) : null;
         $data['color_hex'] = isset($data['color_hex']) ? strtoupper($data['color_hex']) : null;
         $requestedScope = $data['curriculum_scope'] ?? null;
@@ -293,6 +298,9 @@ class AcademicOrganizationController extends Controller
             $preschoolReady = $this->preschoolCurriculumReady($db);
             if (array_key_exists('icon_key', $data) && ! $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'icon_key')) {
                 throw ValidationException::withMessages(['icon_key' => 'La base del colegio debe actualizarse para personalizar el ícono.']);
+            }
+            if (array_key_exists('short_name', $data) && ! $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'short_name')) {
+                throw ValidationException::withMessages(['short_name' => 'La base del colegio debe actualizarse para usar nombres abreviados.']);
             }
             if (! $preschoolReady && ($requestedScope === 'preschool' || $nuclei !== null)) {
                 throw ValidationException::withMessages(['curriculum_scope' => 'La base del colegio debe actualizarse para configurar Parvularia.']);
