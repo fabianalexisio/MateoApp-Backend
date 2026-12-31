@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserAuthIdentity;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -24,6 +25,38 @@ class DirectoryStaffTest extends CatalogTestCase
 {
     /** @var list<string> */
     private array $databaseFiles = [];
+
+    public function test_xlsx_reading_is_authorized_and_does_not_import(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $db = $this->prepareSchool($school, $admin);
+        $path = tempnam(sys_get_temp_dir(), 'staff-xlsx-');
+        copy(__DIR__.'/../Fixtures/staff-import.xlsx', $path);
+        $zip = new \ZipArchive;
+        self::assertTrue($zip->open($path) === true);
+        $sheet = $zip->getFromName('xl/worksheets/sheet1.xml');
+        $zip->addFromString('xl/worksheets/sheet1.xml', str_replace('EJEMPLO_NO_IMPORTAR', 'id-ejemplo', $sheet));
+        $zip->close();
+        try {
+            $upload = fn () => new UploadedFile($path, 'funcionarios.xlsx', null, null, true);
+            $url = "/api/v1/catalog/schools/{$school->uuid}/directory/staff-import/xlsx";
+            $this->actingAs(User::factory()->create()->refresh())->postJson($url, ['file' => $upload()])->assertForbidden();
+            $this->actingAs($admin)->postJson($url, ['file' => $upload()])->assertOk()
+                ->assertJsonPath('data.rows.0.source_id', 'id-ejemplo')
+                ->assertJsonPath('data.rows.0.positions.0', 'Director')
+                ->assertJsonPath('data.rows.0.roles.0', 'school_leadership');
+            self::assertSame(0, DB::connection($db)->table('gestion_staff')->count());
+            $zip = new \ZipArchive;
+            self::assertTrue($zip->open($path) === true);
+            $sheet = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $zip->addFromString('xl/worksheets/sheet1.xml', str_replace('<x:v>id-ejemplo</x:v>', '<x:f>1+1</x:f><x:v>2</x:v>', $sheet));
+            $zip->close();
+            $this->postJson($url, ['file' => $upload()])->assertUnprocessable();
+        } finally {
+            @unlink($path);
+        }
+    }
 
     public function test_staff_import_reviews_and_writes_pending_roles_without_creating_accounts(): void
     {

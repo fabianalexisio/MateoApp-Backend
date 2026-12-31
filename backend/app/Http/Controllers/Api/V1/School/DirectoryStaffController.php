@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\School;
 use App\Rules\ChileanRut;
 use App\SchoolDatabaseResolver;
+use App\StaffImportXlsx;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +22,19 @@ use Throwable;
 /** Directorio mínimo de personal: la autorización precede a toda conexión escolar. */
 class DirectoryStaffController extends Controller
 {
+    public function parseImportXlsx(Request $request, School $school, StaffImportXlsx $reader): JsonResponse
+    {
+        $this->authorizeSchool($request, $school);
+        $data = $request->validate(['file' => ['required', 'file', 'max:1024', 'extensions:xlsx']]);
+        try {
+            $rows = $reader->read($data['file']->getRealPath());
+        } catch (\InvalidArgumentException $exception) {
+            throw ValidationException::withMessages(['file' => $exception->getMessage()]);
+        }
+
+        return response()->json(['data' => ['rows' => $rows]])->header('Cache-Control', 'private, no-store');
+    }
+
     public function previewImport(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
     {
         $this->authorizeSchool($request, $school);
