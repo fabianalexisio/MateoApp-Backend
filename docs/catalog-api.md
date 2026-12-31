@@ -306,7 +306,9 @@ el curso no puede cambiar a otro nivel. El esquema anterior sigue disponible.
 relación por curso; no borra la relación ni requiere docente. El servidor
 rechaza asignaturas de otra instalación, nombres o códigos duplicados, la
 desactivación con cursos activos y el retiro de una relación con docentes
-vigentes o programados. Las acciones requieren administrador escolar y plugin
+vigentes o programados cuando falta la actualización 031. Con 031, al desactivar
+el vínculo se conservan sus docentes y las transiciones registradas desde su
+instalación; al reactivarlo se recuperan. Las acciones requieren administrador escolar y plugin
 habilitado y se auditan en transacciones de Gestión. Los años pueden incluir
 `regime` (`semester`, `trimester`, `custom`) y `periods` con `name`,
 `starts_on` y `ends_on`: dos semestres, tres trimestres o uno a seis períodos
@@ -321,6 +323,36 @@ la identidad existente de la instalación se contrasta antes de leer o escribir.
 Si no existe identidad, la primera creación de año o asignatura inicializa el vínculo solo
 si la versión de la base coincide con la verificada en Catálogo. Las escrituras
 y su auditoría ocurren en una transacción de la BD escolar.
+
+#### Docentes por curso y asignatura: API local
+
+`subject_status_history_ready` indica si Gestión tiene 031. Sin esa tabla se
+rechazan escrituras docentes, copia y cambios de estado de vínculos con docentes;
+las operaciones anteriores siguen disponibles. No se reconstruyen estados
+anteriores a la actualización.
+
+`PUT .../courses/{courseKey}/subjects/{subjectKey}/teacher` recibe `staff_key`
+(ULID o null) y `effective_from`, cierra titulares anteriores el día previo y
+registra el nuevo sin borrar historial. `POST .../courses/{courseKey}/subjects/{subjectKey}/replacements`
+recibe `staff_key`, `effective_from` y `effective_until`; exige titular distinto
+durante todo el período y rechaza reemplazos superpuestos. Las fechas pertenecen
+al año del curso y el funcionario debe estar activo. Al terminar el reemplazo
+vuelve el titular. Los resultados incluyen `conflicts_checked` y
+`schedule_conflicts` sobre horarios publicados, sin bloquear la asignación.
+
+`GET .../courses/{courseKey}/schedule?on=YYYY-MM-DD` devuelve la resolución
+por fecha en `teacher_date` y `subject_teachers`, sin reescribir horarios. La
+publicación con conflictos requiere confirmar mediante `accept_conflicts: true`;
+los solapamientos de clases del mismo curso continúan rechazándose.
+
+`POST .../years/{yearKey}/course-subject-copy` recibe `source_year_key`,
+`source_on`, `target_from` y `mappings` con pares `source_course_key` y
+`target_course_key`. Sin `preview_hash` devuelve una vista previa y su huella;
+reenviar la huella confirma la copia transaccional, o devuelve 409 si cambió la
+vista previa. Se copian asignaturas activas y titulares vigentes, sin reemplazos
+ni sobrescribir vínculos existentes. Se validan el colegio, el estado de los
+funcionarios y la compatibilidad curricular. Quedan pendientes la interfaz y las
+pruebas con MariaDB, concurrencia y recorrido publicado.
 
 
 ### Equipos de aula

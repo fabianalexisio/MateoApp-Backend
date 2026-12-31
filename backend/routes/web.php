@@ -157,12 +157,15 @@ Route::prefix('api/v1/catalog')->name('catalog.')->group(function (): void {
             Route::post('schools/{school}/academic-organization/teams', [AcademicOrganizationController::class, 'saveSupportAssignment'])->name('school.academic.teams.store');
             Route::put('schools/{school}/academic-organization/teams/{assignmentKey}', [AcademicOrganizationController::class, 'saveSupportAssignment'])->name('school.academic.teams.update');
             Route::post('schools/{school}/academic-organization/years', [AcademicOrganizationController::class, 'saveYear'])->name('school.academic.years.store');
+            Route::post('schools/{school}/academic-organization/years/{yearKey}/course-subject-copy', [AcademicOrganizationController::class, 'copyCourseSubjects'])->name('school.academic.years.course-subject-copy');
             Route::put('schools/{school}/academic-organization/years/{yearKey}', [AcademicOrganizationController::class, 'saveYear'])->name('school.academic.years.update');
             Route::post('schools/{school}/academic-organization/courses', [AcademicOrganizationController::class, 'saveCourse'])->name('school.academic.courses.store');
             Route::put('schools/{school}/academic-organization/courses/{courseKey}', [AcademicOrganizationController::class, 'saveCourse'])->name('school.academic.courses.update');
             Route::post('schools/{school}/academic-organization/subjects', [AcademicOrganizationController::class, 'saveSubject'])->name('school.academic.subjects.store');
             Route::put('schools/{school}/academic-organization/subjects/{subjectKey}', [AcademicOrganizationController::class, 'saveSubject'])->name('school.academic.subjects.update');
             Route::put('schools/{school}/academic-organization/courses/{courseKey}/subjects/{subjectKey}', [AcademicOrganizationController::class, 'setCourseSubject'])->name('school.academic.course-subjects.update');
+            Route::put('schools/{school}/academic-organization/courses/{courseKey}/subjects/{subjectKey}/teacher', [AcademicOrganizationController::class, 'setSubjectTeacher'])->name('school.academic.course-subjects.teacher');
+            Route::post('schools/{school}/academic-organization/courses/{courseKey}/subjects/{subjectKey}/replacements', [AcademicOrganizationController::class, 'addSubjectReplacement'])->name('school.academic.course-subjects.replacements.store');
             Route::post('schools/{school}/directory/staff', [DirectoryStaffController::class, 'store'])->name('school.directory.staff.store');
             Route::put('schools/{school}/directory/staff/{staffKey}', [DirectoryStaffController::class, 'update'])->name('school.directory.staff.update');
             Route::get('me/auth-identities', [IdentityLinkController::class, 'index'])->name('auth-identities.index');

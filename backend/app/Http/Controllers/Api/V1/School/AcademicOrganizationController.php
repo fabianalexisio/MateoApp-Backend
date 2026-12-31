@@ -5,9 +5,11 @@ namespace App\Http\Controllers\Api\V1\School;
 use App\Http\Controllers\Controller;
 use App\Models\School;
 use App\SchoolDatabaseResolver;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -45,6 +47,7 @@ class AcademicOrganizationController extends Controller
                 'year_settings' => $db->table('gestion_academic_year_settings')->get(['academic_year_key', 'regime_code']),
                 'periods' => $db->table('gestion_academic_periods')->orderBy('period_order')->get(),
                 'subjects_ready' => $ready,
+                'subject_status_history_ready' => $db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events'),
                 'subject_icons_ready' => $ready && $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'icon_key'),
                 'subject_short_names_ready' => $ready && $db->getSchemaBuilder()->hasColumn('gestion_subjects', 'short_name'),
                 'preschool_curriculum_ready' => $preschoolReady,
@@ -142,6 +145,20 @@ class AcademicOrganizationController extends Controller
                     if ($periods === null) {
                         $stored = $db->table('gestion_academic_periods')->where('academic_year_key', $key)->orderBy('period_order')->get()->map(fn (object $p): array => ['name' => $p->name, 'starts_on' => $p->starts_on, 'ends_on' => $p->ends_on])->all();
                         $this->validatePeriods($stored, $data['starts_on'], $data['ends_on'], (int) $data['year_number']);
+                    }
+                    if ($data['starts_on'] !== null || $data['ends_on'] !== null) {
+                        $outside = $db->table('gestion_teaching_assignments as assignment')->join('gestion_courses as course', 'course.course_key', '=', 'assignment.course_key')
+                            ->where('course.academic_year_key', $key)->where(function ($query) use ($data): void {
+                                if ($data['starts_on'] !== null) {
+                                    $query->where('assignment.effective_from', '<', $data['starts_on']);
+                                }
+                                if ($data['ends_on'] !== null) {
+                                    $query->orWhere('assignment.effective_from', '>', $data['ends_on'])->orWhere('assignment.effective_until', '>', $data['ends_on']);
+                                }
+                            });
+                        if ($outside->exists()) {
+                            throw ValidationException::withMessages(['starts_on' => 'Las fechas dejarían asignaciones docentes fuera del año escolar.']);
+                        }
                     }
                     $db->table('gestion_academic_years')->where('academic_year_key', $key)->update([...$data, 'updated_at' => now()]);
                 }
@@ -386,7 +403,7 @@ class AcademicOrganizationController extends Controller
             return $db->transaction(function () use ($db, $request, $school, $courseKey, $subjectKey, $data): array {
                 $establishmentKey = $this->ensureEstablishment($db, $school);
                 $course = $db->table('gestion_courses as course')->join('gestion_academic_years as year', 'year.academic_year_key', '=', 'course.academic_year_key')
-                    ->where('course.course_key', $courseKey)->where('year.establishment_key', $establishmentKey)->lockForUpdate()->first(['course.course_key', 'course.education_level_code']);
+                    ->where('course.course_key', $courseKey)->where('year.establishment_key', $establishmentKey)->lockForUpdate()->first(['course.course_key', 'course.education_level_code', 'year.academic_year_key', 'year.year_number', 'year.starts_on', 'year.ends_on']);
                 $subject = $db->table('gestion_subjects')->where('subject_key', $subjectKey)->where('establishment_key', $establishmentKey)->lockForUpdate()->first();
                 abort_unless($course !== null && $subject !== null, 404);
                 if ($data['is_active'] && ($subject->curriculum_scope ?? 'general') === 'preschool' && $course->education_level_code !== 'parvularia') {
@@ -395,10 +412,6 @@ class AcademicOrganizationController extends Controller
                 if ($data['is_active'] && ! $subject->is_active) {
                     throw ValidationException::withMessages(['is_active' => 'Activa la asignatura antes de incorporarla al curso.']);
                 }
-                if (! $data['is_active'] && $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)
-                    ->where(fn ($query) => $query->whereNull('effective_until')->orWhere('effective_until', '>=', now('America/Santiago')->toDateString()))->exists()) {
-                    throw ValidationException::withMessages(['is_active' => 'La asignatura tiene docentes vigentes o programados; primero debes gestionar sus asignaciones.']);
-                }
                 $link = $db->table('gestion_course_subjects')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->lockForUpdate()->first();
                 if ($link === null) {
                     if (! $data['is_active']) {
@@ -406,31 +419,317 @@ class AcademicOrganizationController extends Controller
                     }
                     $key = (string) Str::ulid();
                     $db->table('gestion_course_subjects')->insert(['course_subject_key' => $key, 'course_key' => $courseKey, 'subject_key' => $subjectKey, 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+                    $this->recordSubjectStatus($db, $key, false, true);
                 } else {
                     $key = $link->course_subject_key;
                     if ((bool) $link->is_active === (bool) $data['is_active']) {
                         return ['course_key' => $courseKey, 'subject_key' => $subjectKey, 'is_active' => (bool) $data['is_active']];
                     }
+                    if (! $db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events') && $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->exists()) {
+                        throw ValidationException::withMessages(['subjects' => 'Actualiza la base del colegio antes de cambiar el estado de una asignatura con docentes.']);
+                    }
                     $db->table('gestion_course_subjects')->where('course_subject_key', $key)->update(['is_active' => $data['is_active'], 'updated_at' => now()]);
+                    $this->recordSubjectStatus($db, $key, (bool) $link->is_active, (bool) $data['is_active']);
                 }
                 $this->audit($db, $request, $data['is_active'] ? 'academic.course_subject_enabled' : 'academic.course_subject_disabled', 'course_subject', $key);
 
-                return ['course_key' => $courseKey, 'subject_key' => $subjectKey, 'is_active' => (bool) $data['is_active']];
+                $warnings = [];
+                $checked = $db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events');
+                $from = max(now('America/Santiago')->toDateString(), $course->starts_on ?? sprintf('%04d-01-01', $course->year_number));
+                $until = $course->ends_on ?? sprintf('%04d-12-31', $course->year_number);
+                if ($data['is_active'] && $checked && $from <= $until) {
+                    $assignments = $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->whereIn('role_label', ['lead', 'replacement'])
+                        ->whereNotNull('staff_key')->where('effective_from', '<=', $until)->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $from))->get();
+                    foreach ($assignments as $assignment) {
+                        $result = $this->teachingConflicts($db, $course, $courseKey, $subjectKey, $assignment->staff_key, max($from, $assignment->effective_from), min($until, $assignment->effective_until ?? $until));
+                        $checked = $checked && $result['conflicts_checked'];
+                        foreach ($result['schedule_conflicts'] as $warning) {
+                            $warnings[] = ['staff_key' => $assignment->staff_key, ...$warning];
+                        }
+                    }
+                }
+
+                return ['course_key' => $courseKey, 'subject_key' => $subjectKey, 'is_active' => (bool) $data['is_active'], 'conflicts_checked' => $checked, 'schedule_conflicts' => $warnings];
             });
         });
+    }
+
+    public function setSubjectTeacher(Request $request, School $school, string $courseKey, string $subjectKey, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        abort_unless(Str::isUlid($courseKey) && Str::isUlid($subjectKey), 404);
+        $data = $request->validate([
+            'staff_key' => ['present', 'nullable', 'ulid'],
+            'effective_from' => ['required', 'date_format:Y-m-d'],
+        ]);
+
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $courseKey, $subjectKey, $data): array {
+            return $db->transaction(function () use ($db, $request, $school, $courseKey, $subjectKey, $data): array {
+                $course = $this->lockTeachingCourseSubject($db, $school, $courseKey, $subjectKey);
+                $this->validateTeachingDate($course, $data['effective_from']);
+                if ($data['staff_key'] !== null && ! $db->table('gestion_staff')->where('staff_key', $data['staff_key'])->where('employment_status', 'active')->exists()) {
+                    throw ValidationException::withMessages(['staff_key' => 'Selecciona un funcionario activo del colegio.']);
+                }
+                $existing = $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->where('role_label', 'lead')
+                    ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['effective_from']))->lockForUpdate()->get();
+                if ($existing->contains(fn ($row) => $row->effective_from >= $data['effective_from'])) {
+                    throw ValidationException::withMessages(['effective_from' => 'La fecha debe ser posterior al inicio de las asignaciones existentes.']);
+                }
+                if ($db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->where('role_label', 'replacement')
+                    ->where('effective_until', '>=', $data['effective_from'])->exists()) {
+                    throw ValidationException::withMessages(['effective_from' => 'El cambio coincide con un reemplazo registrado. Revisa su vigencia antes de continuar.']);
+                }
+                $end = CarbonImmutable::parse($data['effective_from'])->subDay()->toDateString();
+                foreach ($existing as $row) {
+                    $db->table('gestion_teaching_assignments')->where('teaching_assignment_key', $row->teaching_assignment_key)->update(['effective_until' => $end, 'updated_at' => now()]);
+                }
+                $key = null;
+                if ($data['staff_key'] !== null) {
+                    $key = (string) Str::ulid();
+                    $db->table('gestion_teaching_assignments')->insert(['teaching_assignment_key' => $key, 'course_key' => $courseKey, 'subject_key' => $subjectKey, 'staff_key' => $data['staff_key'], 'role_label' => 'lead', 'effective_from' => $data['effective_from'], 'effective_until' => null, 'created_at' => now(), 'updated_at' => now()]);
+                }
+                $this->audit($db, $request, 'academic.subject_teacher_changed', 'course_subject', $course->course_subject_key);
+
+                return ['teaching_assignment_key' => $key, ...($data['staff_key'] === null ? ['conflicts_checked' => true, 'schedule_conflicts' => []] : $this->teachingConflicts($db, $course, $courseKey, $subjectKey, $data['staff_key'], $data['effective_from'], $course->ends_on ?? sprintf('%04d-12-31', $course->year_number)))];
+            });
+        });
+    }
+
+    public function addSubjectReplacement(Request $request, School $school, string $courseKey, string $subjectKey, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        abort_unless(Str::isUlid($courseKey) && Str::isUlid($subjectKey), 404);
+        $data = $request->validate([
+            'staff_key' => ['required', 'ulid'],
+            'effective_from' => ['required', 'date_format:Y-m-d'],
+            'effective_until' => ['required', 'date_format:Y-m-d', 'after_or_equal:effective_from'],
+        ]);
+
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $courseKey, $subjectKey, $data): array {
+            return $db->transaction(function () use ($db, $request, $school, $courseKey, $subjectKey, $data): array {
+                $course = $this->lockTeachingCourseSubject($db, $school, $courseKey, $subjectKey);
+                $this->validateTeachingDate($course, $data['effective_from']);
+                $this->validateTeachingDate($course, $data['effective_until']);
+                if (! $db->table('gestion_staff')->where('staff_key', $data['staff_key'])->where('employment_status', 'active')->exists()) {
+                    throw ValidationException::withMessages(['staff_key' => 'Selecciona un funcionario activo del colegio.']);
+                }
+                $lead = $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->where('role_label', 'lead')
+                    ->where('effective_from', '<=', $data['effective_from'])->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['effective_until']))->lockForUpdate()->first();
+                if (! $lead || $lead->staff_key === $data['staff_key']) {
+                    throw ValidationException::withMessages(['staff_key' => 'Selecciona un reemplazante distinto del titular vigente durante todo el período.']);
+                }
+                if ($db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->where('subject_key', $subjectKey)->where('role_label', 'replacement')
+                    ->where('effective_from', '<=', $data['effective_until'])->where('effective_until', '>=', $data['effective_from'])->exists()) {
+                    throw ValidationException::withMessages(['effective_from' => 'Ya existe un reemplazo para parte de este período.']);
+                }
+                $key = (string) Str::ulid();
+                $db->table('gestion_teaching_assignments')->insert(['teaching_assignment_key' => $key, 'course_key' => $courseKey, 'subject_key' => $subjectKey, 'staff_key' => $data['staff_key'], 'role_label' => 'replacement', 'effective_from' => $data['effective_from'], 'effective_until' => $data['effective_until'], 'created_at' => now(), 'updated_at' => now()]);
+                $this->audit($db, $request, 'academic.subject_replacement_created', 'teaching_assignment', $key);
+
+                return ['teaching_assignment_key' => $key, ...$this->teachingConflicts($db, $course, $courseKey, $subjectKey, $data['staff_key'], $data['effective_from'], $data['effective_until'])];
+            });
+        }, 201);
+    }
+
+    public function copyCourseSubjects(Request $request, School $school, string $yearKey, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        abort_unless(Str::isUlid($yearKey), 404);
+        $data = $request->validate([
+            'source_year_key' => ['required', 'ulid'],
+            'source_on' => ['required', 'date_format:Y-m-d'],
+            'target_from' => ['required', 'date_format:Y-m-d'],
+            'mappings' => ['required', 'array', 'min:1', 'max:100'],
+            'mappings.*.source_course_key' => ['required', 'ulid', 'distinct'],
+            'mappings.*.target_course_key' => ['required', 'ulid', 'distinct'],
+            'preview_hash' => ['sometimes', 'required', 'string', 'size:64'],
+        ]);
+
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($request, $school, $yearKey, $data): array {
+            return $db->transaction(function () use ($db, $request, $school, $yearKey, $data): array {
+                $this->requireSubjectSchema($db);
+                $this->requireSubjectStatusHistory($db);
+                $establishment = $this->ensureEstablishment($db, $school);
+                $sourceYear = $db->table('gestion_academic_years')->where('academic_year_key', $data['source_year_key'])->where('establishment_key', $establishment)->lockForUpdate()->first();
+                $targetYear = $db->table('gestion_academic_years')->where('academic_year_key', $yearKey)->where('establishment_key', $establishment)->lockForUpdate()->first();
+                abort_unless($sourceYear && $targetYear, 404);
+                if ((int) $sourceYear->year_number >= (int) $targetYear->year_number) {
+                    throw ValidationException::withMessages(['source_year_key' => 'Selecciona un año escolar anterior al año de destino.']);
+                }
+                $this->validateTeachingDate($sourceYear, $data['source_on']);
+                $this->validateTeachingDate($targetYear, $data['target_from']);
+                $preview = [];
+                foreach ($data['mappings'] as $mapping) {
+                    $source = $db->table('gestion_courses')->where('course_key', $mapping['source_course_key'])->where('academic_year_key', $sourceYear->academic_year_key)->lockForUpdate()->first();
+                    $target = $db->table('gestion_courses')->where('course_key', $mapping['target_course_key'])->where('academic_year_key', $yearKey)->lockForUpdate()->first();
+                    abort_unless($source && $target, 404);
+                    $links = $db->table('gestion_course_subjects as link')->join('gestion_subjects as subject', 'subject.subject_key', '=', 'link.subject_key')
+                        ->where('link.course_key', $source->course_key)->where('subject.establishment_key', $establishment)->orderBy('subject.subject_key')
+                        ->get(['subject.*', 'subject.is_active as subject_is_active', 'link.is_active as is_active', 'link.course_subject_key']);
+                    $events = $db->table('gestion_course_subject_status_events')->whereIn('course_subject_key', $links->pluck('course_subject_key')->all())->orderBy('changed_on')->orderBy('status_event_id')->get();
+                    $subjects = $links->filter(fn ($link) => $this->subjectActiveOn($link, $events, $data['source_on']));
+                    $items = [];
+                    foreach ($subjects as $subject) {
+                        $leads = $db->table('gestion_teaching_assignments')->where('course_key', $source->course_key)->where('subject_key', $subject->subject_key)->where('role_label', 'lead')
+                            ->where('effective_from', '<=', $data['source_on'])->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['source_on']))->get();
+                        if ($leads->count() > 1) {
+                            throw ValidationException::withMessages(['mappings' => 'Existe más de un titular vigente en la fecha de origen.']);
+                        }
+                        $staff = $leads->first()?->staff_key;
+                        $staffActive = $staff === null || $db->table('gestion_staff')->where('staff_key', $staff)->where('employment_status', 'active')->exists();
+                        $items[] = ['subject_key' => $subject->subject_key, 'name' => $subject->name, 'subject_active' => (bool) $subject->subject_is_active, 'allowed_for_target' => ($subject->curriculum_scope ?? 'general') !== 'preschool' || $target->education_level_code === 'parvularia', 'staff_key' => $staff, 'staff_active' => $staffActive];
+                    }
+                    $preview[] = ['source_course_key' => $source->course_key, 'source_course_name' => $source->name, 'target_course_key' => $target->course_key, 'target_course_name' => $target->name,
+                        'target_active' => $target->status === 'active', 'target_has_subjects' => $db->table('gestion_course_subjects')->where('course_key', $target->course_key)->exists(), 'subjects' => $items];
+                }
+                $hash = hash('sha256', json_encode([$sourceYear->academic_year_key, $yearKey, $data['source_on'], $data['target_from'], $preview], JSON_THROW_ON_ERROR));
+                if (! isset($data['preview_hash'])) {
+                    return ['applied' => false, 'preview_hash' => $hash, 'courses' => $preview];
+                }
+                if (! hash_equals($hash, $data['preview_hash'])) {
+                    abort(409, 'La configuración cambió. Actualiza la vista previa antes de confirmar.');
+                }
+                foreach ($preview as $entry) {
+                    if (! $entry['target_active'] || $entry['target_has_subjects']) {
+                        throw ValidationException::withMessages(['mappings' => 'Un curso de destino está inactivo o ya tiene asignaturas configuradas.']);
+                    }
+                    foreach ($entry['subjects'] as $item) {
+                        if (! $item['subject_active'] || ! $item['staff_active'] || ! $item['allowed_for_target']) {
+                            throw ValidationException::withMessages(['mappings' => 'La vista previa incluye asignaturas o funcionarios inactivos o una asignatura incompatible con el curso.']);
+                        }
+                        $key = (string) Str::ulid();
+                        $db->table('gestion_course_subjects')->insert(['course_subject_key' => $key, 'course_key' => $entry['target_course_key'], 'subject_key' => $item['subject_key'], 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+                        $this->recordSubjectStatus($db, $key, false, true);
+                        if ($item['staff_key'] !== null) {
+                            $db->table('gestion_teaching_assignments')->insert(['teaching_assignment_key' => (string) Str::ulid(), 'course_key' => $entry['target_course_key'], 'subject_key' => $item['subject_key'], 'staff_key' => $item['staff_key'], 'role_label' => 'lead', 'effective_from' => $data['target_from'], 'effective_until' => null, 'created_at' => now(), 'updated_at' => now()]);
+                        }
+                    }
+                }
+                $this->audit($db, $request, 'academic.course_subjects_copied', 'academic_year', $yearKey);
+
+                return ['applied' => true, 'courses' => $preview];
+            });
+        });
+    }
+
+    private function lockTeachingCourseSubject(ConnectionInterface $db, School $school, string $courseKey, string $subjectKey): object
+    {
+        $this->requireSubjectSchema($db);
+        $this->requireSubjectStatusHistory($db);
+        $establishment = $this->ensureEstablishment($db, $school);
+        $course = $db->table('gestion_course_subjects as link')->join('gestion_courses as course', 'course.course_key', '=', 'link.course_key')
+            ->join('gestion_academic_years as year', 'year.academic_year_key', '=', 'course.academic_year_key')
+            ->join('gestion_subjects as subject', 'subject.subject_key', '=', 'link.subject_key')
+            ->where('link.course_key', $courseKey)->where('link.subject_key', $subjectKey)->where('year.establishment_key', $establishment)
+            ->where('subject.establishment_key', $establishment)->lockForUpdate()->first(['link.course_subject_key', 'link.is_active', 'year.academic_year_key', 'year.year_number', 'year.starts_on', 'year.ends_on']);
+        abort_unless($course, 404);
+        if (! $course->is_active) {
+            throw ValidationException::withMessages(['subject' => 'Activa la asignatura en el curso antes de asignar docentes.']);
+        }
+
+        return $course;
+    }
+
+    private function requireSubjectStatusHistory(ConnectionInterface $db): void
+    {
+        if (! $db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events')) {
+            throw ValidationException::withMessages(['subjects' => 'La base del colegio debe actualizarse para conservar el historial de asignaciones.']);
+        }
+    }
+
+    private function recordSubjectStatus(ConnectionInterface $db, string $key, bool $previous, bool $active): void
+    {
+        if ($db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events')) {
+            $db->table('gestion_course_subject_status_events')->insert(['status_event_key' => (string) Str::ulid(), 'course_subject_key' => $key, 'changed_on' => now('America/Santiago')->toDateString(), 'previous_is_active' => $previous, 'is_active' => $active, 'created_at' => now()->format('Y-m-d H:i:s.u')]);
+        }
+    }
+
+    private function subjectActiveOn(object $link, Collection $events, string $date): bool
+    {
+        $history = $events->where('course_subject_key', $link->course_subject_key);
+        $latest = $history->filter(fn ($event) => $event->changed_on <= $date)->last();
+        if ($latest !== null) {
+            return (bool) $latest->is_active;
+        }
+
+        return $history->isNotEmpty() ? (bool) $history->first()->previous_is_active : (bool) $link->is_active;
+    }
+
+    private function validateTeachingDate(object $course, string $date): void
+    {
+        if ((int) substr($date, 0, 4) !== (int) $course->year_number || ($course->starts_on !== null && $date < $course->starts_on) || ($course->ends_on !== null && $date > $course->ends_on)) {
+            throw ValidationException::withMessages(['effective_from' => 'Las fechas deben estar dentro del año escolar del curso.']);
+        }
+    }
+
+    /** @return array{conflicts_checked: bool, schedule_conflicts: array<int, array<string, mixed>>} */
+    private function teachingConflicts(ConnectionInterface $db, object $course, string $courseKey, string $subjectKey, string $staffKey, string $from, string $until): array
+    {
+        $schema = $db->getSchemaBuilder();
+        foreach (['gestion_schedule_versions', 'gestion_schedule_activities', 'gestion_schedule_activity_courses', 'gestion_schedule_activity_staff'] as $table) {
+            if (! $schema->hasTable($table)) {
+                return ['conflicts_checked' => false, 'schedule_conflicts' => []];
+            }
+        }
+        $lessons = $db->table('gestion_schedule_activities as activity')
+            ->join('gestion_schedule_versions as version', 'version.schedule_version_key', '=', 'activity.schedule_version_key')
+            ->join('gestion_schedule_activity_courses as ac', function ($join): void {
+                $join->on('ac.schedule_activity_key', '=', 'activity.schedule_activity_key')->on('ac.schedule_version_key', '=', 'activity.schedule_version_key');
+            })->join('gestion_course_subjects as link', function ($join): void {
+                $join->on('link.course_key', '=', 'ac.course_key')->on('link.subject_key', '=', 'activity.subject_key');
+            })->join('gestion_courses as c', 'c.course_key', '=', 'ac.course_key')
+            ->where('version.academic_year_key', $course->academic_year_key)->where('c.academic_year_key', $course->academic_year_key)
+            ->where('version.status', 'published')->where('version.effective_from', '<=', $until)
+            ->where(fn ($q) => $q->whereNull('version.effective_until')->orWhere('version.effective_until', '>=', $from))
+            ->where('activity.activity_type', 'class')
+            ->get(['activity.schedule_activity_key', 'activity.subject_key', 'activity.weekday', 'activity.starts_at', 'activity.ends_at', 'ac.course_key', 'c.name as course_name', 'link.course_subject_key', 'link.is_active', 'version.effective_from', 'version.effective_until']);
+        $target = $lessons->where('course_key', $courseKey)->where('subject_key', $subjectKey);
+        if ($target->isEmpty()) {
+            return ['conflicts_checked' => true, 'schedule_conflicts' => []];
+        }
+        $assignments = $db->table('gestion_teaching_assignments')->whereIn('course_key', $lessons->pluck('course_key')->unique()->all())
+            ->whereIn('role_label', ['lead', 'replacement'])->where('effective_from', '<=', $until)
+            ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $from))->get();
+        $manualAssignments = $db->table('gestion_schedule_activity_staff')->whereIn('schedule_activity_key', $lessons->pluck('schedule_activity_key')->unique()->all())->where('staff_key', $staffKey)->pluck('schedule_activity_key')->all();
+        $events = $db->table('gestion_course_subject_status_events')->whereIn('course_subject_key', $lessons->pluck('course_subject_key')->unique()->all())->orderBy('changed_on')->orderBy('status_event_id')->get();
+        $resolve = static function (object $lesson, string $date) use ($assignments): ?string {
+            $matches = $assignments->filter(fn ($a) => $a->course_key === $lesson->course_key && $a->subject_key === $lesson->subject_key && $a->effective_from <= $date && ($a->effective_until === null || $a->effective_until >= $date));
+
+            return ($matches->firstWhere('role_label', 'replacement') ?? $matches->firstWhere('role_label', 'lead'))?->staff_key;
+        };
+        $conflicts = [];
+        for ($day = CarbonImmutable::parse($from); $day->toDateString() <= $until; $day = $day->addDay()) {
+            $date = $day->toDateString();
+            $valid = fn (object $lesson): bool => (int) $lesson->weekday === $day->dayOfWeekIso && $lesson->effective_from <= $date && ($lesson->effective_until === null || $lesson->effective_until >= $date) && $this->subjectActiveOn($lesson, $events, $date);
+            foreach ($target->filter($valid) as $lesson) {
+                if ($resolve($lesson, $date) !== $staffKey) {
+                    continue;
+                }
+                foreach ($lessons->filter($valid) as $other) {
+                    if ($other->schedule_activity_key === $lesson->schedule_activity_key || $other->starts_at >= $lesson->ends_at || $other->ends_at <= $lesson->starts_at || ($resolve($other, $date) !== $staffKey && ! in_array($other->schedule_activity_key, $manualAssignments, true))) {
+                        continue;
+                    }
+                    $key = $lesson->schedule_activity_key.'|'.$other->schedule_activity_key;
+                    $conflicts[$key] ??= ['date' => $date, 'weekday' => (int) $lesson->weekday, 'starts_at' => $lesson->starts_at, 'ends_at' => $lesson->ends_at, 'other_course_key' => $other->course_key, 'other_course_name' => $other->course_name, 'other_subject_key' => $other->subject_key];
+                }
+            }
+        }
+
+        return ['conflicts_checked' => true, 'schedule_conflicts' => array_values($conflicts)];
     }
 
     public function courseSchedule(Request $request, School $school, string $courseKey, SchoolDatabaseResolver $resolver): JsonResponse
     {
         abort_unless(Str::isUlid($courseKey), 404);
+        $data = $request->validate(['on' => ['sometimes', 'required', 'date_format:Y-m-d']]);
 
-        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($courseKey): array {
+        return $this->operate($request, $school, $resolver, function (ConnectionInterface $db) use ($courseKey, $data): array {
             $course = $db->table('gestion_courses as course')
                 ->join('gestion_academic_years as year', 'year.academic_year_key', '=', 'course.academic_year_key')
                 ->join('gestion_establishments as establishment', 'establishment.establishment_key', '=', 'year.establishment_key')
                 ->where('course.course_key', $courseKey)->where('establishment.is_active', true)
-                ->first(['course.course_key', 'course.academic_year_key', 'course.name']);
+                ->first(['course.course_key', 'course.academic_year_key', 'course.name', 'year.year_number', 'year.starts_on', 'year.ends_on']);
             abort_unless($course !== null, 404);
+            if (isset($data['on'])) {
+                $this->validateTeachingDate($course, $data['on']);
+            }
             $schema = Schema::connection($db->getName());
             foreach (['gestion_schedule_templates', 'gestion_schedule_template_blocks', 'gestion_course_schedule_templates', 'gestion_schedule_versions', 'gestion_schedule_version_courses', 'gestion_schedule_activities', 'gestion_schedule_activity_courses', 'gestion_schedule_activity_staff'] as $table) {
                 if (! $schema->hasTable($table)) {
@@ -446,6 +745,23 @@ class AcademicOrganizationController extends Controller
                 $join->on('link.schedule_activity_key', '=', 'activity.schedule_activity_key')->on('link.schedule_version_key', '=', 'activity.schedule_version_key');
             })->where('link.course_key', $courseKey)->whereIn('activity.schedule_version_key', $versionKeys)
                 ->orderBy('activity.weekday')->orderBy('activity.starts_at')->get(['activity.*']);
+            $teachers = [];
+            if (isset($data['on']) && $this->subjectSchemaReady($db)) {
+                $this->requireSubjectStatusHistory($db);
+                $links = $db->table('gestion_course_subjects')->where('course_key', $courseKey)->get();
+                $events = $db->table('gestion_course_subject_status_events')->whereIn('course_subject_key', $links->pluck('course_subject_key')->all())->orderBy('changed_on')->orderBy('status_event_id')->get();
+                $activeSubjects = $links->filter(fn ($link) => $this->subjectActiveOn($link, $events, $data['on']))->pluck('subject_key')->all();
+                $assignments = $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->whereIn('subject_key', $activeSubjects)
+                    ->where('effective_from', '<=', $data['on'])->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['on']))
+                    ->whereIn('role_label', ['lead', 'replacement'])->get();
+                foreach ($activities as $activity) {
+                    $matches = $assignments->where('subject_key', $activity->subject_key);
+                    $teacher = $matches->firstWhere('role_label', 'replacement') ?? $matches->firstWhere('role_label', 'lead');
+                    if ($teacher !== null) {
+                        $teachers[] = ['schedule_activity_key' => $activity->schedule_activity_key, 'staff_key' => $teacher->staff_key, 'role' => $teacher->role_label];
+                    }
+                }
+            }
 
             return [
                 'ready' => true,
@@ -456,6 +772,8 @@ class AcademicOrganizationController extends Controller
                 'versions' => $versions,
                 'activities' => $activities,
                 'staff' => $db->table('gestion_schedule_activity_staff')->whereIn('schedule_activity_key', $activities->pluck('schedule_activity_key')->all())->get(),
+                'teacher_date' => $data['on'] ?? null,
+                'subject_teachers' => $teachers,
             ];
         });
     }
@@ -777,6 +1095,7 @@ class AcademicOrganizationController extends Controller
             'schedule_template_key' => ['required', 'ulid'],
             'effective_from' => ['required', 'date_format:Y-m-d'],
             'effective_until' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:effective_from'],
+            'accept_conflicts' => ['sometimes', 'boolean'],
         ]);
         $data['effective_until'] = $data['effective_until'] ?? null;
 
@@ -815,6 +1134,7 @@ class AcademicOrganizationController extends Controller
                 if ($other->exists()) {
                     throw ValidationException::withMessages(['schedule' => 'El curso ya tiene un horario publicado para esa vigencia.']);
                 }
+                $manualConflict = false;
                 foreach ($activities as $activity) {
                     if (! $db->table('gestion_schedule_template_blocks')->where('schedule_template_key', $template->schedule_template_key)->where('weekday', $activity->weekday)->where('block_type', 'class')->where('starts_at', '<=', $activity->starts_at)->where('ends_at', '>=', $activity->ends_at)->exists()) {
                         throw ValidationException::withMessages(['schedule' => 'Cada clase debe caber en un bloque de clases de la plantilla elegida.']);
@@ -838,7 +1158,7 @@ class AcademicOrganizationController extends Controller
                         ->whereIn('person.staff_key', $staffKeys)->where('a.schedule_version_key', $versionKey)->where('a.schedule_activity_key', '!=', $activity->schedule_activity_key)
                         ->where('a.weekday', $activity->weekday)->where('a.starts_at', '<', $activity->ends_at)->where('a.ends_at', '>', $activity->starts_at)->exists();
                     if ($localConflict) {
-                        throw ValidationException::withMessages(['schedule' => 'Un funcionario tiene clases superpuestas en el borrador.']);
+                        $manualConflict = true;
                     }
                     $conflict = $db->table('gestion_schedule_activity_staff as person')->join('gestion_schedule_activities as a', 'a.schedule_activity_key', '=', 'person.schedule_activity_key')
                         ->join('gestion_schedule_versions as v', 'v.schedule_version_key', '=', 'a.schedule_version_key')
@@ -849,8 +1169,11 @@ class AcademicOrganizationController extends Controller
                         $conflict->where('v.effective_from', '<=', $data['effective_until']);
                     }
                     if ($conflict->exists()) {
-                        throw ValidationException::withMessages(['schedule' => 'Un funcionario ya tiene otra clase publicada en ese horario.']);
+                        $manualConflict = true;
                     }
+                }
+                if ($manualConflict && ! ($data['accept_conflicts'] ?? false)) {
+                    throw ValidationException::withMessages(['schedule' => 'Hay funcionarios con clases superpuestas. Confirma si deseas publicar de todos modos.']);
                 }
                 $templateOverlap = $db->table('gestion_course_schedule_templates')->where('course_key', $courseKey)
                     ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['effective_from']));
@@ -862,9 +1185,29 @@ class AcademicOrganizationController extends Controller
                 }
                 $db->table('gestion_course_schedule_templates')->insert(['course_schedule_template_key' => (string) Str::ulid(), 'course_key' => $courseKey, 'schedule_template_key' => $template->schedule_template_key, 'effective_from' => $data['effective_from'], 'effective_until' => $data['effective_until'], 'created_at' => now(), 'updated_at' => now()]);
                 $db->table('gestion_schedule_versions')->where('schedule_version_key', $versionKey)->update(['status' => 'published', 'effective_from' => $data['effective_from'], 'effective_until' => $data['effective_until'], 'published_at' => now(), 'revision' => (int) $version->revision + 1, 'updated_at' => now()]);
+                $conflictsChecked = $db->getSchemaBuilder()->hasTable('gestion_course_subject_status_events');
+                $teacherConflicts = [];
+                if ($conflictsChecked) {
+                    $limit = $data['effective_until'] ?? sprintf('%04d-12-31', $course->year_number);
+                    $assignments = $db->table('gestion_teaching_assignments')->where('course_key', $courseKey)->whereIn('subject_key', $activities->pluck('subject_key')->filter()->unique()->all())
+                        ->whereIn('role_label', ['lead', 'replacement'])->whereNotNull('staff_key')->where('effective_from', '<=', $limit)
+                        ->where(fn ($q) => $q->whereNull('effective_until')->orWhere('effective_until', '>=', $data['effective_from']))->get();
+                    foreach ($assignments as $assignment) {
+                        $from = max($data['effective_from'], $assignment->effective_from);
+                        $until = min($limit, $assignment->effective_until ?? $limit);
+                        $result = $this->teachingConflicts($db, $course, $courseKey, $assignment->subject_key, $assignment->staff_key, $from, $until);
+                        $conflictsChecked = $conflictsChecked && $result['conflicts_checked'];
+                        foreach ($result['schedule_conflicts'] as $warning) {
+                            $teacherConflicts[] = ['staff_key' => $assignment->staff_key, 'subject_key' => $assignment->subject_key, ...$warning];
+                        }
+                    }
+                }
+                if ($teacherConflicts !== [] && ! ($data['accept_conflicts'] ?? false)) {
+                    throw ValidationException::withMessages(['schedule' => 'Hay docentes con clases superpuestas. Confirma si deseas publicar de todos modos.']);
+                }
                 $this->audit($db, $request, 'academic.schedule_published', 'schedule_version', $versionKey);
 
-                return ['schedule_version_key' => $versionKey, 'revision' => (int) $version->revision + 1];
+                return ['schedule_version_key' => $versionKey, 'revision' => (int) $version->revision + 1, 'manual_conflict' => $manualConflict, 'conflicts_checked' => $conflictsChecked, 'schedule_conflicts' => $teacherConflicts];
             });
         });
     }
