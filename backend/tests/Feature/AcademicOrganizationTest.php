@@ -14,6 +14,105 @@ use Tests\CatalogTestCase;
 
 class AcademicOrganizationTest extends CatalogTestCase
 {
+    public function test_course_team_shows_assignments_on_requested_date_without_crossing_schools(): void
+    {
+        $this->travelTo(now('America/Santiago')->setDate(2027, 3, 1)->startOfDay());
+        $school = School::factory()->create(['status' => 'active']);
+        $other = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $outsider = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $this->prepareAcademicSchool($other, $outsider);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        $otherBase = "/api/v1/catalog/schools/{$other->uuid}/academic-organization";
+        $year = $this->actingAs($admin)->postJson("$base/years", ['year_number' => 2027])->assertCreated()->json('data.academic_year_key');
+        $course = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => '1 A'])->assertCreated()->json('data.course_key');
+        $subject = $this->postJson("$base/subjects", ['name' => 'Arte', 'assessment_type' => 'numeric', 'is_active' => true])->assertCreated()->json('data.subject_key');
+        $link = "$base/courses/$course/subjects/$subject";
+        $this->putJson($link, ['is_active' => true])->assertOk();
+        $staff = (string) Str::ulid();
+        $replacement = (string) Str::ulid();
+        foreach ([$staff, $replacement] as $key) {
+            $person = (string) Str::ulid();
+            DB::connection($db)->table('gestion_people')->insert(['person_key' => $person, 'given_names' => 'Funcionario']);
+            DB::connection($db)->table('gestion_staff')->insert(['staff_key' => $key, 'person_key' => $person, 'employment_status' => 'active']);
+        }
+        $this->putJson("$base/courses/$course/homeroom", ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertOk();
+        $this->putJson("$link/teacher", ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertOk();
+        $this->postJson("$link/replacements", ['staff_key' => $replacement, 'effective_from' => '2027-04-01', 'effective_until' => '2027-04-30'])->assertCreated();
+        $this->postJson("$base/teams", ['course_key' => $course, 'staff_key' => $replacement, 'role_code' => 'pie_professional', 'effective_from' => '2027-04-01', 'effective_until' => '2027-04-30'])->assertCreated();
+        $path = "$base/courses/$course/team";
+        $this->actingAs($outsider)->getJson("$path?on=2027-04-10")->assertForbidden();
+        $this->getJson("$otherBase/courses/$course/team?on=2027-04-10")->assertNotFound();
+        $this->actingAs($admin)->getJson("$path?on=invalid")->assertUnprocessable();
+        $this->getJson("$path?on=2028-01-01")->assertUnprocessable();
+        $this->getJson("$path?on=2027-04-10")->assertOk()->assertJsonPath('data.on', '2027-04-10')
+            ->assertJsonCount(1, 'data.leads')->assertJsonCount(1, 'data.support')->assertJsonCount(1, 'data.subjects')
+            ->assertJsonCount(2, 'data.teaching')->assertJsonCount(2, 'data.staff');
+        $this->getJson("$path?on=2027-05-01")->assertOk()->assertJsonCount(0, 'data.support')->assertJsonCount(1, 'data.teaching');
+        $this->travelTo(now('America/Santiago')->setDate(2027, 5, 1)->startOfDay());
+        $this->putJson($link, ['is_active' => false])->assertOk();
+        $this->getJson("$path?on=2027-04-10")->assertOk()->assertJsonCount(1, 'data.subjects')->assertJsonCount(2, 'data.teaching');
+        $this->getJson("$path?on=2027-05-02")->assertOk()->assertJsonCount(0, 'data.subjects')->assertJsonCount(0, 'data.teaching');
+        $this->travelTo(now('America/Santiago')->setDate(2026, 12, 31)->startOfDay());
+        $this->getJson($path)->assertOk()->assertJsonPath('data.on', '2027-01-01');
+        Schema::connection($db)->drop('gestion_course_subject_status_events');
+        Schema::connection($db)->drop('gestion_course_support_assignments');
+        $this->getJson("$path?on=2027-04-10")->assertOk()->assertJsonPath('data.subject_history_ready', false)->assertJsonPath('data.support_ready', false)
+            ->assertJsonCount(1, 'data.leads')->assertJsonCount(0, 'data.teaching')->assertJsonCount(0, 'data.support');
+    }
+
+    public function test_homeroom_teacher_management_preserves_history_and_school_boundaries(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $other = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $outsider = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $otherDb = $this->prepareAcademicSchool($other, $outsider);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        $otherBase = "/api/v1/catalog/schools/{$other->uuid}/academic-organization";
+        $year = $this->actingAs($admin)->postJson("$base/years", ['year_number' => 2027, 'starts_on' => '2027-03-01', 'ends_on' => '2027-12-20'])->assertCreated()->json('data.academic_year_key');
+        $course = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => '1 A'])->assertCreated()->json('data.course_key');
+        $staff = (string) Str::ulid();
+        $next = (string) Str::ulid();
+        $inactive = (string) Str::ulid();
+        $otherStaff = (string) Str::ulid();
+        DB::connection($otherDb)->table('gestion_staff')->insert(['staff_key' => $otherStaff, 'person_key' => (string) Str::ulid(), 'employment_status' => 'active']);
+        foreach ([$staff => 'active', $next => 'active', $inactive => 'inactive'] as $key => $status) {
+            $person = (string) Str::ulid();
+            DB::connection($db)->table('gestion_people')->insert(['person_key' => $person, 'given_names' => 'Funcionario']);
+            DB::connection($db)->table('gestion_staff')->insert(['staff_key' => $key, 'person_key' => $person, 'employment_status' => $status]);
+        }
+        $path = "$base/courses/$course/homeroom";
+        $this->actingAs($outsider)->putJson($path, ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertForbidden();
+        $this->actingAs($admin)->putJson("$otherBase/courses/$course/homeroom", ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertForbidden();
+        $this->actingAs($outsider)->putJson("$otherBase/courses/$course/homeroom", ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertNotFound();
+        $this->actingAs($admin)->putJson($path, ['staff_key' => $inactive, 'effective_from' => '2027-03-01'])->assertUnprocessable();
+        $this->putJson($path, ['staff_key' => $otherStaff, 'effective_from' => '2027-03-01'])->assertUnprocessable();
+        $this->putJson($path, ['staff_key' => (string) Str::ulid(), 'effective_from' => '2027-03-01'])->assertUnprocessable();
+        $this->putJson($path, ['staff_key' => $staff, 'effective_from' => '2027-02-28'])->assertUnprocessable();
+        $first = $this->putJson($path, ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertOk()->json('data.course_lead_assignment_key');
+        $this->putJson($path, ['staff_key' => $staff, 'effective_from' => '2027-03-01'])->assertOk()->assertJsonPath('data.course_lead_assignment_key', $first);
+        $this->putJson($path, ['staff_key' => $next, 'effective_from' => '2027-03-01'])->assertUnprocessable();
+        $this->putJson("$base/years/$year", ['year_number' => 2027, 'starts_on' => '2027-03-02', 'ends_on' => '2027-12-20'])->assertUnprocessable();
+        Schema::connection($db)->rename('gestion_audit_events', 'gestion_audit_events_saved');
+        $this->putJson($path, ['staff_key' => $next, 'effective_from' => '2027-05-01'])->assertStatus(503);
+        self::assertNull(DB::connection($db)->table('gestion_course_lead_assignments')->where('course_lead_assignment_key', $first)->value('effective_until'));
+        Schema::connection($db)->rename('gestion_audit_events_saved', 'gestion_audit_events');
+        $second = $this->putJson($path, ['staff_key' => $next, 'effective_from' => '2027-05-01'])->assertOk()->json('data.course_lead_assignment_key');
+        self::assertSame('2027-04-30', DB::connection($db)->table('gestion_course_lead_assignments')->where('course_lead_assignment_key', $first)->value('effective_until'));
+        $this->putJson($path, ['staff_key' => null, 'effective_from' => '2027-06-01'])->assertOk()->assertJsonPath('data.course_lead_assignment_key', null);
+        self::assertSame('2027-05-31', DB::connection($db)->table('gestion_course_lead_assignments')->where('course_lead_assignment_key', $second)->value('effective_until'));
+        $this->getJson("$base/teams")->assertOk()->assertJsonCount(2, 'data.leads')->assertJsonPath('data.leads.0.course_lead_assignment_key', $first);
+        self::assertSame(3, DB::connection($db)->table('gestion_audit_events')->where('action', 'academic.homeroom_teacher_changed')->count());
+        self::assertSame(0, DB::connection($otherDb)->table('gestion_course_lead_assignments')->count());
+        DB::connection($db)->table('gestion_course_lead_assignments')->insert(['course_lead_assignment_key' => (string) Str::ulid(), 'course_key' => $course, 'staff_key' => $staff, 'role_code' => 'homeroom_teacher', 'effective_from' => '2027-09-01']);
+        $this->putJson($path, ['staff_key' => $next, 'effective_from' => '2027-07-01'])->assertUnprocessable();
+        DB::connection($db)->table('gestion_course_lead_assignments')->insert(['course_lead_assignment_key' => (string) Str::ulid(), 'course_key' => $course, 'staff_key' => $next, 'role_code' => 'homeroom_teacher', 'effective_from' => '2027-07-01']);
+        $this->putJson($path, ['staff_key' => null, 'effective_from' => '2027-10-01'])->assertUnprocessable();
+    }
+
     public function test_course_subject_teacher_and_replacement_preserve_history_and_are_scoped(): void
     {
         $school = School::factory()->create(['status' => 'active']);
@@ -1692,11 +1791,13 @@ class AcademicOrganizationTest extends CatalogTestCase
             $t->timestamps();
         });
         Schema::connection($connection)->create('gestion_course_lead_assignments', function (Blueprint $t): void {
+            $t->string('course_lead_assignment_key')->nullable()->unique();
             $t->string('course_key');
             $t->string('staff_key');
             $t->string('role_code');
             $t->date('effective_from');
             $t->date('effective_until')->nullable();
+            $t->timestamps();
         });
         Schema::connection($connection)->create('gestion_audit_events', function (Blueprint $t): void {
             $t->string('audit_event_key')->primary();

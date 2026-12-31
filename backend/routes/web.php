@@ -156,6 +156,8 @@ Route::prefix('api/v1/catalog')->name('catalog.')->group(function (): void {
             Route::get('schools/{school}/academic-organization/teams', [AcademicOrganizationController::class, 'teams'])->name('school.academic.teams.index');
             Route::post('schools/{school}/academic-organization/teams', [AcademicOrganizationController::class, 'saveSupportAssignment'])->name('school.academic.teams.store');
             Route::put('schools/{school}/academic-organization/teams/{assignmentKey}', [AcademicOrganizationController::class, 'saveSupportAssignment'])->name('school.academic.teams.update');
+            Route::get('schools/{school}/academic-organization/courses/{courseKey}/team', [AcademicOrganizationController::class, 'courseTeam'])->name('school.academic.course-team.show');
+            Route::put('schools/{school}/academic-organization/courses/{courseKey}/homeroom', [AcademicOrganizationController::class, 'setHomeroomTeacher'])->name('school.academic.homeroom.update');
             Route::post('schools/{school}/academic-organization/years', [AcademicOrganizationController::class, 'saveYear'])->name('school.academic.years.store');
             Route::post('schools/{school}/academic-organization/years/{yearKey}/course-subject-copy', [AcademicOrganizationController::class, 'copyCourseSubjects'])->name('school.academic.years.course-subject-copy');
             Route::put('schools/{school}/academic-organization/years/{yearKey}', [AcademicOrganizationController::class, 'saveYear'])->name('school.academic.years.update');

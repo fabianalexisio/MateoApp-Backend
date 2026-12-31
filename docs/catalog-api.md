@@ -378,10 +378,25 @@ la fecha de término: reciben `course_key`, `staff_key`, `role_code`
 períodos superpuestos para la misma persona, curso y función. Cambiar persona,
 función o inicio requiere otra asignación. Administrador activo y plugin
 habilitado son obligatorios; se comprueban el colegio y la identidad de la BD
-y las escrituras se auditan en la misma transacción. El equipo no concede
-permisos adicionales.
-La jefatura y la docencia de asignaturas se leen de sus tablas existentes;
-la gestión de jefaturas desde esta API aún no está implementada.
+y las escrituras se auditan en la misma transacción.
+
+`GET .../courses/{courseKey}/team?on=AAAA-MM-DD` entrega el curso, la fecha,
+jefaturas y apoyos vigentes, asignaturas activas, docentes y personal
+involucrado. La fecha debe pertenecer al año del curso; por defecto se usa la
+fecha de Santiago ajustada a los límites del año. `support_ready` y
+`subject_history_ready` indican disponibilidad; si falta el historial no se
+presentan asignaturas ni docentes como verificados. La actualización 031 no
+reconstruye transiciones anteriores. En presencia de reemplazo se incluyen
+titular y reemplazante con su `role_label`; el consumidor prioriza al último.
+
+`PUT .../courses/{courseKey}/homeroom` recibe `staff_key` (ULID o `null`) y
+`effective_from` (AAAA-MM-DD). Registra o termina una jefatura conservando el
+historial; un reenvío equivalente es idempotente. La fecha respeta el año y
+sus límites, se rechazan asignaciones futuras o superpuestas y se exige un
+funcionario activo del colegio. Cada cambio se audita transaccionalmente.
+La gestión de reemplazos de jefatura sigue pendiente. Una jefatura o asignación
+PIE vigente puede habilitar la consulta limitada de apoyo educativo descrita
+más abajo si cumple los demás requisitos; no concede acceso general a salud.
 
 ### Horarios de clases: API local
 
