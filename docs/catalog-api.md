@@ -299,9 +299,16 @@ Con la actualización 028, `preschool_curriculum_ready` habilita espacios propio
 de Parvularia con `curriculum_scope=preschool`, `assessment_type=none` y una
 lista opcional `nuclei` de códigos de `preschool_nuclei`. La respuesta incluye
 los vínculos activos en `preschool_subject_nuclei`. Al editar, omitir la lista
-conserva los vínculos y una lista vacía los desactiva. El ámbito no se cambia.
+conserva los vínculos y una lista vacía los desactiva. El alcance curricular no se cambia.
 Los espacios solo se vinculan con cursos de Parvularia; mientras estén activos,
 el curso no puede cambiar a otro nivel. El esquema anterior sigue disponible.
+Con la actualización 032, `preschool_domain_ready` habilita el campo
+`preschool_domain_code` con valores `personal`, `communication` o `environment`.
+Al crear un espacio activo, `course_key` opcional lo incorpora a un curso de
+Parvularia del mismo colegio en la misma transacción. Los espacios anteriores
+quedan sin ámbito hasta revisión y conservan sus núcleos y cursos. Omitir el
+campo al editar conserva el valor; un cambio se refleja en todos sus cursos.
+La operación requiere autorización escolar y auditoría de Gestión.
 `PUT .../courses/{courseKey}/subjects/{subjectKey}` activa o desactiva la
 relación por curso; no borra la relación ni requiere docente. El servidor
 rechaza asignaturas de otra instalación, nombres o códigos duplicados, la

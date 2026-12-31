@@ -443,6 +443,50 @@ class AcademicOrganizationTest extends CatalogTestCase
         $this->putJson("$otherBase/courses/$preschool/subjects/$subject", ['is_active' => true])->assertNotFound();
     }
 
+    public function test_preschool_space_domain_and_initial_course_are_saved_together(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $db = $this->prepareAcademicSchool($school, $admin);
+        $base = "/api/v1/catalog/schools/{$school->uuid}/academic-organization";
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('curriculum_scope')->default('general'));
+        Schema::connection($db)->create('gestion_preschool_subject_nuclei', function (Blueprint $t): void {
+            $t->string('subject_key');
+            $t->string('nucleus_code');
+            $t->boolean('is_active');
+            $t->timestamp('updated_at')->nullable();
+            $t->primary(['subject_key', 'nucleus_code']);
+        });
+        $this->actingAs($admin);
+        $year = $this->postJson("$base/years", ['year_number' => 2027])->assertCreated()->json('data.academic_year_key');
+        $course = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => 'Kínder', 'education_level_code' => 'parvularia'])->assertCreated()->json('data.course_key');
+        $primary = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => '1 Básico', 'education_level_code' => 'basica'])->assertCreated()->json('data.course_key');
+        $space = ['name' => 'Taller', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'preschool_domain_code' => 'communication', 'course_key' => $course];
+        $this->getJson($base)->assertJsonPath('data.preschool_domain_ready', false);
+        $this->postJson("$base/subjects", $space)->assertUnprocessable();
+        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('preschool_domain_code', 24)->nullable());
+        $this->postJson("$base/subjects", [...$space, 'preschool_domain_code' => 'invalid'])->assertUnprocessable();
+        $this->postJson("$base/subjects", [...$space, 'course_key' => $primary])->assertUnprocessable();
+        $otherSchool = School::factory()->create(['status' => 'active']);
+        $otherAdmin = User::factory()->create()->refresh();
+        $this->prepareAcademicSchool($otherSchool, $otherAdmin);
+        $otherBase = "/api/v1/catalog/schools/{$otherSchool->uuid}/academic-organization";
+        $otherYear = $this->actingAs($otherAdmin)->postJson("$otherBase/years", ['year_number' => 2027])->assertCreated()->json('data.academic_year_key');
+        $otherCourse = $this->postJson("$otherBase/courses", ['academic_year_key' => $otherYear, 'name' => 'Kínder', 'education_level_code' => 'parvularia'])->assertCreated()->json('data.course_key');
+        $this->actingAs($admin)->postJson("$base/subjects", [...$space, 'course_key' => $otherCourse])->assertNotFound();
+        self::assertSame(0, DB::connection($db)->table('gestion_subjects')->count());
+        $key = $this->postJson("$base/subjects", $space)->assertCreated()->json('data.subject_key');
+        $this->getJson($base)->assertOk()->assertJsonPath('data.preschool_domain_ready', true)->assertJsonPath('data.subjects.0.preschool_domain_code', 'communication');
+        self::assertTrue(DB::connection($db)->table('gestion_course_subjects')->where('course_key', $course)->where('subject_key', $key)->where('is_active', true)->exists());
+        self::assertSame(0, DB::connection($db)->table('gestion_preschool_subject_nuclei')->count());
+        $this->putJson("$base/subjects/$key", ['name' => 'Taller', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true])->assertOk();
+        self::assertSame('communication', DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('preschool_domain_code'));
+        $legacy = $this->postJson("$base/subjects", ['name' => 'Espacio anterior', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'nuclei' => ['artistic_languages']])->assertCreated()->json('data.subject_key');
+        $this->putJson("$base/subjects/$legacy", ['name' => 'Espacio anterior', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'preschool_domain_code' => 'communication'])->assertOk();
+        self::assertTrue(DB::connection($db)->table('gestion_preschool_subject_nuclei')->where('subject_key', $legacy)->where('nucleus_code', 'artistic_languages')->where('is_active', true)->exists());
+        $this->postJson("$base/subjects", ['name' => 'General', 'assessment_type' => 'numeric', 'is_active' => true, 'preschool_domain_code' => 'personal'])->assertUnprocessable();
+    }
+
     public function test_subjects_can_be_managed_and_linked_to_courses_without_a_teacher(): void
     {
         $school = School::factory()->create(['status' => 'active']);
