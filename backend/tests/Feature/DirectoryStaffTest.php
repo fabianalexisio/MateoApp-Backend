@@ -25,6 +25,61 @@ class DirectoryStaffTest extends CatalogTestCase
     /** @var list<string> */
     private array $databaseFiles = [];
 
+    public function test_staff_import_reviews_and_writes_pending_roles_without_creating_accounts(): void
+    {
+        $school = School::factory()->create(['status' => 'active']);
+        $admin = User::factory()->create()->refresh();
+        $db = $this->prepareSchool($school, $admin);
+        $schema = Schema::connection($db);
+        $schema->create('gestion_installations', fn (Blueprint $t) => [$t->integer('installation_id'), $t->uuid('school_uuid')]);
+        DB::connection($db)->table('gestion_installations')->insert(['installation_id' => 1, 'school_uuid' => $school->uuid]);
+        $schema->create('gestion_staff_import_items', function (Blueprint $t): void {
+            $t->string('import_item_key')->primary();
+            $t->string('batch_key');
+            $t->string('source_system');
+            $t->string('source_id');
+            $t->string('staff_key');
+            $t->string('imported_by_platform_user_uuid');
+            $t->timestamp('imported_at');
+            $t->unique(['source_system', 'source_id']);
+        });
+        $schema->create('gestion_staff_import_pending_roles', function (Blueprint $t): void {
+            $t->string('import_item_key');
+            $t->string('role_key');
+            $t->primary(['import_item_key', 'role_key']);
+        });
+        $payload = ['source_system' => 'mateo_laravel', 'rows' => [[
+            'source_id' => '101', 'given_names' => 'Ana', 'paternal_surname' => 'Ejemplo', 'maternal_surname' => '',
+            'document_type' => 'rut', 'document_number' => '12.345.678-5', 'email' => 'ana@example.test',
+            'birth_date' => '', 'phone' => '', 'positions' => ['Docente'], 'roles' => ['teacher'],
+        ]]];
+        $url = "/api/v1/catalog/schools/{$school->uuid}/directory/staff-import";
+        $outsider = User::factory()->create()->refresh();
+        $this->actingAs($outsider)->postJson("$url/preview", $payload)->assertForbidden();
+        $this->actingAs($admin)->postJson("$url/preview", $payload)->assertOk()->assertJsonPath('data.blocking', 0);
+        self::assertSame(0, DB::connection($db)->table('gestion_staff')->count());
+        $duplicate = $payload;
+        $duplicate['rows'][] = $payload['rows'][0];
+        $this->postJson("$url/preview", $duplicate)->assertOk()->assertJsonPath('data.blocking', 1);
+        $this->postJson($url, $duplicate)->assertUnprocessable();
+        $invalid = $payload;
+        $invalid['rows'][0]['roles'] = ['school_admin'];
+        $this->postJson($url, $invalid)->assertUnprocessable();
+        self::assertSame(0, DB::connection($db)->table('gestion_staff')->count());
+        $schema->rename('gestion_audit_events', 'gestion_audit_events_saved');
+        $this->postJson($url, $payload)->assertStatus(503);
+        self::assertSame(0, DB::connection($db)->table('gestion_staff')->count());
+        $schema->rename('gestion_audit_events_saved', 'gestion_audit_events');
+        $this->postJson($url, $payload)->assertCreated()->assertJsonPath('data.imported', 1);
+        self::assertSame('teacher', DB::connection($db)->table('gestion_staff_import_pending_roles')->value('role_key'));
+        $this->assertDatabaseMissing('users', ['email' => 'ana@example.test']);
+        $this->postJson("$url/preview", $payload)->assertOk()->assertJsonPath('data.blocking', 1);
+        $this->postJson($url, $payload)->assertUnprocessable();
+        self::assertSame(1, DB::connection($db)->table('gestion_staff')->count());
+        DB::connection($db)->table('gestion_installations')->update(['school_uuid' => (string) Str::uuid()]);
+        $this->postJson("$url/preview", $payload)->assertForbidden();
+    }
+
     public function test_staff_registration_key_retries_without_duplicate_person_and_rejects_changes(): void
     {
         $school = School::factory()->create(['status' => 'active']);

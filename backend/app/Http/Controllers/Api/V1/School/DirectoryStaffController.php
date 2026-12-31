@@ -11,13 +11,152 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 /** Directorio mínimo de personal: la autorización precede a toda conexión escolar. */
 class DirectoryStaffController extends Controller
 {
+    public function previewImport(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        $this->authorizeSchool($request, $school);
+        $data = $this->validateImportRequest($request);
+        $result = $this->withSchoolDatabase($school, $resolver, function (ConnectionInterface $db) use ($school, $data): array {
+            $this->assertImportInstallation($db, $school);
+
+            return $this->reviewImport($db, $data);
+        });
+
+        return response()->json(['data' => $result])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function import(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
+    {
+        $this->authorizeSchool($request, $school);
+        $data = $this->validateImportRequest($request);
+        $result = $this->withSchoolDatabase($school, $resolver, fn (ConnectionInterface $db) => $db->transaction(function () use ($db, $school, $data, $request): array {
+            $this->assertImportInstallation($db, $school, true);
+            $review = $this->reviewImport($db, $data);
+            if ($review['blocking'] !== 0) {
+                throw ValidationException::withMessages(['rows' => 'El lote contiene observaciones; revisa nuevamente antes de importar.']);
+            }
+            $batch = (string) Str::ulid();
+            foreach ($review['rows'] as $row) {
+                $person = (string) Str::ulid();
+                $staff = (string) Str::ulid();
+                $item = (string) Str::ulid();
+                $value = $row['values'];
+                $now = now();
+                $db->table('gestion_people')->insert(['person_key' => $person, 'given_names' => $value['given_names'], 'paternal_surname' => $value['paternal_surname'] ?: null, 'maternal_surname' => $value['maternal_surname'] ?: null, 'document_type' => $value['document_type'], 'document_number' => $value['document_number'], 'email' => $value['email'], 'birth_date' => $value['birth_date'] ?: null, 'phone' => $value['phone'] ?: null, 'created_at' => $now, 'updated_at' => $now]);
+                $db->table('gestion_staff')->insert(['staff_key' => $staff, 'person_key' => $person, 'employment_status' => 'active', 'created_at' => $now, 'updated_at' => $now]);
+                $this->replacePositions($db, $staff, $value['positions']);
+                $db->table('gestion_staff_import_items')->insert(['import_item_key' => $item, 'batch_key' => $batch, 'source_system' => $data['source_system'], 'source_id' => $value['source_id'], 'staff_key' => $staff, 'imported_by_platform_user_uuid' => $request->user()->uuid, 'imported_at' => $now]);
+                foreach ($value['roles'] as $role) {
+                    $db->table('gestion_staff_import_pending_roles')->insert(['import_item_key' => $item, 'role_key' => $role]);
+                }
+                $this->audit($db, $request, 'directory.staff_imported', $staff);
+            }
+
+            return ['batch_key' => $batch, 'imported' => count($review['rows'])];
+        }));
+
+        return response()->json(['data' => $result], 201)->header('Cache-Control', 'private, no-store');
+    }
+
+    private function validateImportRequest(Request $request): array
+    {
+        return $request->validate([
+            'source_system' => ['required', 'string', 'max:40', 'regex:/\A[a-z0-9_-]+\z/'],
+            'rows' => ['required', 'array', 'min:1', 'max:250'],
+            'rows.*' => ['required', 'array:source_id,given_names,paternal_surname,maternal_surname,document_type,document_number,email,birth_date,phone,positions,roles'],
+        ]);
+    }
+
+    private function assertImportInstallation(ConnectionInterface $db, School $school, bool $lock = false): void
+    {
+        $query = $db->table('gestion_installations')->where('installation_id', 1);
+        $installation = ($lock ? $query->lockForUpdate() : $query)->first(['school_uuid']);
+        abort_unless($installation !== null && hash_equals($school->uuid, $installation->school_uuid), 403);
+    }
+
+    private function reviewImport(ConnectionInterface $db, array $data): array
+    {
+        $rows = [];
+        $seenIds = $seenDocuments = $seenEmails = [];
+        foreach ($data['rows'] as $index => $input) {
+            $validator = Validator::make($input, [
+                'source_id' => ['required', 'string', 'max:80'],
+                'given_names' => ['required', 'string', 'max:160'],
+                'paternal_surname' => ['nullable', 'string', 'max:100', 'required_without:maternal_surname'],
+                'maternal_surname' => ['nullable', 'string', 'max:100', 'required_without:paternal_surname'],
+                'document_type' => ['required', Rule::in(['rut', 'passport', 'other'])],
+                'document_number' => ['required', 'string', 'max:30'],
+                'email' => ['required', 'email', 'max:191'],
+                'birth_date' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+                'phone' => ['nullable', 'string', 'max:40'],
+                'positions' => ['required', 'array', 'min:1', 'max:20'],
+                'positions.*' => ['required', 'string', 'max:120', 'distinct:ignore_case'],
+                'roles' => ['required', 'array', 'min:1', 'max:5'],
+                'roles.*' => ['required', 'distinct', Rule::in(['school_leadership', 'school_management', 'teacher', 'staff', 'asipro'])],
+            ]);
+            $issues = $validator->errors()->all();
+            if ($issues !== []) {
+                $rows[] = ['index' => $index, 'values' => $input, 'issues' => $issues];
+
+                continue;
+            }
+            $value = $validator->validated();
+            foreach (['source_id', 'given_names', 'paternal_surname', 'maternal_surname', 'document_type', 'document_number', 'email', 'birth_date', 'phone'] as $field) {
+                $value[$field] = trim((string) ($value[$field] ?? ''));
+            }
+            $value['email'] = mb_strtolower($value['email']);
+            $value['positions'] = array_map('trim', $value['positions']);
+            if ($value['source_id'] === '' || $value['given_names'] === '' || ($value['paternal_surname'] === '' && $value['maternal_surname'] === '')) {
+                $issues[] = 'Completa el identificador de origen, los nombres y al menos un apellido.';
+            }
+            if (in_array('', $value['positions'], true) || count(array_unique(array_map('mb_strtolower', $value['positions']))) !== count($value['positions'])) {
+                $issues[] = 'Revisa los cargos vacíos o repetidos.';
+            }
+            if ($value['document_type'] === 'rut') {
+                if (! preg_match('/\A[0-9.kK\-\s]+\z/u', $value['document_number'])) {
+                    $issues[] = 'El RUN no es válido.';
+                }
+                $run = strtoupper((string) preg_replace('/[^0-9k]/i', '', $value['document_number']));
+                $body = ltrim(substr($run, 0, -1), '0');
+                $value['document_number'] = ($body ?: '0').'-'.substr($run, -1);
+                if (Validator::make(['run' => $value['document_number']], ['run' => [new ChileanRut]])->fails()) {
+                    $issues[] = 'El RUN no es válido.';
+                }
+            }
+            $documentKey = $value['document_type'].':'.mb_strtolower($value['document_number']);
+            foreach ([[$value['source_id'], &$seenIds, 'Identificador de origen repetido.'], [$documentKey, &$seenDocuments, 'Documento repetido en el archivo.'], [$value['email'], &$seenEmails, 'Correo repetido en el archivo.']] as [$key, &$seen, $message]) {
+                if (isset($seen[$key])) {
+                    $issues[] = $message;
+                }
+                $seen[$key] = true;
+            }
+            unset($seen);
+            if ($db->table('gestion_staff_import_items')->where('source_system', $data['source_system'])->where('source_id', $value['source_id'])->exists()) {
+                $issues[] = 'Este identificador ya fue importado.';
+            }
+            try {
+                $this->assertDocumentAvailable($db, $value);
+            } catch (ValidationException) {
+                $issues[] = 'El documento ya existe en el colegio.';
+            }
+            if ($db->table('gestion_people')->whereRaw('LOWER(email) = ?', [$value['email']])->exists() || DB::table('users')->whereRaw('LOWER(email) = ?', [$value['email']])->exists()) {
+                $issues[] = 'El correo ya existe y requiere conciliación.';
+            }
+            $rows[] = ['index' => $index, 'values' => $value, 'issues' => $issues];
+        }
+
+        return ['rows' => $rows, 'blocking' => count(array_filter($rows, fn ($row) => $row['issues'] !== []))];
+    }
+
     public function index(Request $request, School $school, SchoolDatabaseResolver $resolver): JsonResponse
     {
         $this->authorizeSchool($request, $school);
@@ -246,6 +385,8 @@ class DirectoryStaffController extends Controller
 
             return $operation(DB::connection($connectionName));
         } catch (ValidationException $exception) {
+            throw $exception;
+        } catch (HttpExceptionInterface $exception) {
             throw $exception;
         } catch (QueryException $exception) {
             $message = $exception->getMessage();

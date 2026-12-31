@@ -68,6 +68,8 @@ Route::prefix('api/v1/catalog')->name('catalog.')->group(function (): void {
             Route::get('schools/{school}/school-users/staff', [SchoolUsersController::class, 'staff'])->name('school.users.staff');
             Route::put('schools/{school}/school-users/staff/{staffKey}/account', [SchoolUsersController::class, 'link'])->name('school.users.link');
             Route::get('schools/{school}/directory/staff', [DirectoryStaffController::class, 'index'])->name('school.directory.staff.index');
+            Route::post('schools/{school}/directory/staff-import/preview', [DirectoryStaffController::class, 'previewImport'])->middleware('throttle:30,1')->name('school.directory.staff-import.preview');
+            Route::post('schools/{school}/directory/staff-import', [DirectoryStaffController::class, 'import'])->middleware('throttle:10,1')->name('school.directory.staff-import.store');
             Route::get('schools/{school}/academic-organization', [AcademicOrganizationController::class, 'index'])->name('school.academic.index');
             Route::get('schools/{school}/enrollment', [EnrollmentController::class, 'index'])->name('school.enrollment.index');
             Route::get('schools/{school}/pre-enrollment/dashboard', [EnrollmentController::class, 'preEnrollmentDashboard'])->name('school.pre-enrollment.dashboard');

@@ -295,8 +295,11 @@ class SchoolUsersController extends Controller
                     ->paginate(20, ['staff.staff_key', 'staff.platform_user_uuid', 'person.given_names', 'person.paternal_surname', 'person.maternal_surname', 'person.document_type', 'person.document_number', 'person.birth_date', 'person.email', 'person.phone']);
                 $positions = $db->table('gestion_staff_positions')->whereIn('staff_key', $rows->getCollection()->pluck('staff_key'))
                     ->orderBy('title')->get(['staff_key', 'title'])->groupBy('staff_key');
-                $rows->getCollection()->transform(function (object $row) use ($positions): object {
+                $pendingRoles = $db->getSchemaBuilder()->hasTable('gestion_staff_import_pending_roles')
+                    ? $db->table('gestion_staff_import_items as item')->join('gestion_staff_import_pending_roles as role', 'role.import_item_key', '=', 'item.import_item_key')->whereIn('item.staff_key', $rows->getCollection()->pluck('staff_key'))->orderBy('role.role_key')->get(['item.staff_key', 'role.role_key'])->groupBy('staff_key') : collect();
+                $rows->getCollection()->transform(function (object $row) use ($positions, $pendingRoles): object {
                     $row->positions = ($positions->get($row->staff_key) ?? collect())->pluck('title')->all();
+                    $row->pending_import_roles = ($pendingRoles->get($row->staff_key) ?? collect())->pluck('role_key')->all();
 
                     return $row;
                 });
