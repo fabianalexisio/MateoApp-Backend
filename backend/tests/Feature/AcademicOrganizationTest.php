@@ -463,8 +463,12 @@ class AcademicOrganizationTest extends CatalogTestCase
         $primary = $this->postJson("$base/courses", ['academic_year_key' => $year, 'name' => '1 Básico', 'education_level_code' => 'basica'])->assertCreated()->json('data.course_key');
         $space = ['name' => 'Taller', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'preschool_domain_code' => 'communication', 'course_key' => $course];
         $this->getJson($base)->assertJsonPath('data.preschool_domain_ready', false);
+        $this->getJson($base)->assertJsonPath('data.preschool_play_icons_ready', false);
         $this->postJson("$base/subjects", $space)->assertUnprocessable();
-        Schema::connection($db)->table('gestion_subjects', fn (Blueprint $t) => $t->string('preschool_domain_code', 24)->nullable());
+        Schema::connection($db)->table('gestion_subjects', function (Blueprint $t): void {
+            $t->string('preschool_domain_code', 24)->nullable();
+            $t->string('icon_key', 32)->nullable();
+        });
         $this->postJson("$base/subjects", [...$space, 'preschool_domain_code' => 'invalid'])->assertUnprocessable();
         $this->postJson("$base/subjects", [...$space, 'course_key' => $primary])->assertUnprocessable();
         $otherSchool = School::factory()->create(['status' => 'active']);
@@ -478,6 +482,12 @@ class AcademicOrganizationTest extends CatalogTestCase
         $key = $this->postJson("$base/subjects", $space)->assertCreated()->json('data.subject_key');
         $this->getJson($base)->assertOk()->assertJsonPath('data.preschool_domain_ready', true)->assertJsonPath('data.subjects.0.preschool_domain_code', 'communication');
         self::assertTrue(DB::connection($db)->table('gestion_course_subjects')->where('course_key', $course)->where('subject_key', $key)->where('is_active', true)->exists());
+        $this->getJson($base)->assertJsonPath('data.preschool_play_icons_ready', true);
+        foreach (['preschool_puzzle', 'preschool_blocks', 'preschool_games', 'preschool_ball', 'preschool_cookie', 'preschool_nature', 'preschool_animals'] as $icon) {
+            $this->putJson("$base/subjects/$key", ['name' => 'Taller', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true, 'icon_key' => $icon])->assertOk();
+            self::assertSame($icon, DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('icon_key'));
+        }
+        $this->putJson("$base/subjects/$key", ['name' => 'Taller', 'assessment_type' => 'none', 'is_active' => true, 'icon_key' => 'preschool_unknown'])->assertUnprocessable();
         self::assertSame(0, DB::connection($db)->table('gestion_preschool_subject_nuclei')->count());
         $this->putJson("$base/subjects/$key", ['name' => 'Taller', 'curriculum_scope' => 'preschool', 'assessment_type' => 'none', 'is_active' => true])->assertOk();
         self::assertSame('communication', DB::connection($db)->table('gestion_subjects')->where('subject_key', $key)->value('preschool_domain_code'));
