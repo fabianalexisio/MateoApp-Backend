@@ -380,6 +380,8 @@ función o inicio requiere otra asignación. Administrador activo y plugin
 habilitado son obligatorios; se comprueban el colegio y la identidad de la BD
 y las escrituras se auditan en la misma transacción. El equipo no concede
 permisos adicionales.
+La jefatura y la docencia de asignaturas se leen de sus tablas existentes;
+la gestión de jefaturas desde esta API aún no está implementada.
 
 ### Horarios de clases: API local
 
